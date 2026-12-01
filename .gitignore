@@ -63,3 +63,15 @@ GAS_REPORT.txt
 CONTRACT_SIZES.txt
 CONTRACT_COMPILATION.txt
 backup/
+backup-*/
+backups/
+*.zip
+lcov.info
+compile_out*.txt
+gov_out.txt
+lock_out.txt
+test_out*.txt
+coverage-*.txt
+chainlink-security-report*.json
+rwa-test-results.json
+test-results-*.txt
