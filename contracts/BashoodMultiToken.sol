@@ -8,12 +8,16 @@ import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import "@openzeppelin/contracts/access/AccessControl.sol";
  
 contract BashoodMultiToken is ERC1155, Ownable, ReentrancyGuard, AccessControl {
+    // Constantes optimizadas
     uint256 public constant BASHOOD_TOKEN = 1;
     uint256 public constant BASHOOD_NFT = 2;
- 
-    uint256 public rate = 1000;
+    uint256 private constant _MAX_NFT_COUNT = 30;
+    uint256 private constant _DEFAULT_RATE = 1000;
+    
+    // Variables optimizadas
+    uint256 public rate;
     uint256 public totalRaised;
-    uint256 public nftCounter = 1;
+    uint256 public nftCounter;
  
     mapping(address => uint256) public contributions;
     mapping(uint256 => address) public nftOwners;
@@ -26,8 +30,13 @@ contract BashoodMultiToken is ERC1155, Ownable, ReentrancyGuard, AccessControl {
     bytes32 public constant MINTER_ROLE = keccak256("MINTER_ROLE");
  
     constructor(address initialOwner) ERC1155("https://myapi.com/metadata/{id}.json") Ownable(initialOwner) {
+        require(initialOwner != address(0), "BashoodMultiToken: invalid owner");
         _grantRole(DEFAULT_ADMIN_ROLE, initialOwner);
         _grantRole(MINTER_ROLE, initialOwner);
+        
+        // Inicializar variables optimizadas
+        rate = _DEFAULT_RATE;
+        nftCounter = 1;
     }
  
     function grantMinterRole(address minter) external onlyRole(DEFAULT_ADMIN_ROLE) {
@@ -76,10 +85,18 @@ contract BashoodMultiToken is ERC1155, Ownable, ReentrancyGuard, AccessControl {
     function mintAllNFTs() external onlyOwner nonReentrant {
         require(nftCounter == 1, "NFTs ya han sido minteados");
 
-        for (uint256 i = 1; i <= 30; i++) {
-            _mint(owner(), BASHOOD_NFT, 1, "");
-            nftOwners[i] = owner();
-            nftCounter++;
+        // defense-in-depth: mark nftCounter as final value before minting to avoid
+        // potential reentrancy or callback-based re-entry relying on the precondition.
+        nftCounter = _MAX_NFT_COUNT + 1;
+
+        address contractOwner = owner();
+
+        for (uint256 i = 1; i <= _MAX_NFT_COUNT; i++) {
+             // write state BEFORE calling into external/on-receive hooks to avoid
+            // reentrancy windows where a receiver's callback could re-enter.
+            nftOwners[i] = contractOwner;
+            _mint(contractOwner, BASHOOD_NFT, 1, "");
+            // nftCounter already set to final value
         }
     }
  

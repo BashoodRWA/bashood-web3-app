@@ -4,6 +4,7 @@ pragma solidity ^0.8.0;
 /**
  * @dev Minimal Chainlink AggregatorV3Interface compatible with Solidity 0.8.x
  */
+// solhint-disable-next-line interface-starts-with-i
 interface AggregatorV3Interface {
     function decimals() external view returns (uint8);
     function description() external view returns (string memory);

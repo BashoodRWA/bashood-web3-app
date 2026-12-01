@@ -17,11 +17,28 @@ artifacts/
 # Node
 node_modules/
 
+# Ignore snapshots CSVs to avoid accidental commits
+snapshots/*.csv
+
+# Local temp/debug files - do not commit
+scripts/generate-merkle-demo.js
+scripts/inspect-hre.cjs
+temp-pr-comment.txt
+
 # Artefactos generados (regenerables con slither/hardhat) - no deben vivir en git
 slither-*.json
 slither-*.txt
 reports/slither-*.json
 test_output*.txt
 test_errors*.txt
+test_status_current.txt
+test_full_errors.txt
+test_last_error*.txt
+test_final_analysis.txt
 coverage-output*.txt
+coverage-output*.log
+SOLHINT_REPORT.txt
+GAS_REPORT.txt
+CONTRACT_SIZES.txt
+CONTRACT_COMPILATION.txt
 backup/

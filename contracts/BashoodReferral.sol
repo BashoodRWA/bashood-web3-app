@@ -48,17 +48,17 @@ contract BashoodReferral is ReentrancyGuard {
     }
  
     function setPresaleContract(address _presaleAddress) external {
-        require(msg.sender == owner, "Only owner can set presale address");
+        require(msg.sender == owner, "Only owner can set presale");
         require(_presaleAddress != address(0), "Invalid presale address");
         emit PresaleContractUpdated(presaleAddress, _presaleAddress);
         presaleAddress = _presaleAddress;
     }
  
     function rewardReferrer(address user, address referrer) external onlyPresale {
-        require(user != address(0), "Direccion del referido no valida");
-        require(referrer != address(0), "Direccion del referidor no valida");
-        require(user != referrer, "No puedes referirte a ti mismo");
-        require(referrals[user] == address(0), "Este usuario ya fue referido");
+        require(user != address(0), "Invalid user address");
+        require(referrer != address(0), "Invalid referrer address");
+        require(user != referrer, "Cannot refer yourself");
+        require(referrals[user] == address(0), "User already referred");
         // require(validator.isValid(referrer), "Referrer not valid"); // deshabilitado para tests
  
         referrals[user] = referrer;
@@ -69,9 +69,9 @@ contract BashoodReferral is ReentrancyGuard {
     }
  
     function registerReferral(address referrer) external {
-        require(referrer != address(0), "Direccion del referidor no valida");
-        require(referrer != msg.sender, "No puedes referirte a ti mismo");
-        require(referrals[msg.sender] == address(0), "Ya has sido referido");
+        require(referrer != address(0), "Invalid referrer address");
+        require(referrer != msg.sender, "Cannot refer yourself");
+        require(referrals[msg.sender] == address(0), "Already referred");
  
         referrals[msg.sender] = referrer;
         referralCount[referrer]++;
@@ -79,7 +79,7 @@ contract BashoodReferral is ReentrancyGuard {
     }
  
     function claimNFT() external nonReentrant {
-        require(referralCount[msg.sender] >= REQUIRED_REFERRALS, "No tienes suficientes referidos para reclamar");
+        require(referralCount[msg.sender] >= REQUIRED_REFERRALS, "Not enough referrals to claim");
         require(!claimedNFT[msg.sender], "Ya reclamaste tu NFT");
 
         claimedNFT[msg.sender] = true;
