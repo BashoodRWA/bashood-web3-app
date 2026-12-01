@@ -1,3 +1,4 @@
+import "./IBashoodRWA.sol";
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
@@ -5,7 +6,9 @@ import "@openzeppelin/contracts-upgradeable/token/ERC721/ERC721Upgradeable.sol";
 import "@openzeppelin/contracts-upgradeable/access/AccessControlUpgradeable.sol";
 import "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
-import "./IBashoodRWA.sol";
+import "@openzeppelin/contracts/utils/Strings.sol";
+
+import "../utils/DepreciationEngine.sol";
 
 /**
  * @title BashoodRWAReference
@@ -35,58 +38,70 @@ contract BashoodRWAReference is
     ERC721Upgradeable,
     AccessControlUpgradeable,
     UUPSUpgradeable,
-    IBashoodRWA 
+    IBashoodRWA,
+    ICoreForAggregator
 {
+    using Strings for uint256;
+
+    // ============ Enums ============
+    enum UsageMetricType { LOAD, EXTRUSION, SETUP, HOURS }
     // ============ Constants ============
-    
     bytes32 public constant ASSET_MANAGER_ROLE = keccak256("ASSET_MANAGER_ROLE");
     bytes32 public constant ORACLE_ROLE = keccak256("ORACLE_ROLE");
     bytes32 public constant UPGRADER_ROLE = keccak256("UPGRADER_ROLE");
-    
     uint256 public constant SECONDS_PER_YEAR = 365 days;
     uint256 public constant BASIS_POINTS = 10000; // 100.00%
-    
+
+    /// @dev H-02: Maximum operating-hours increment allowed per telemetry push (1 year = 8 760 h).
+    uint256 public constant MAX_TELEMETRY_HOURS_DELTA = 8_760;
+
+    // ============ Custom Errors ============
+    error InvalidRecipient();
+    error InvalidPurchasePrice();
+    error InvalidCurrentValue();
+    error InvalidValue();
+    error TelemetryHoursDeltaTooLarge();
+
     // ============ State Variables ============
-    
-    /// @dev Counter for token IDs
-    uint256 private _nextTokenId;
-    
-    /// @dev Mapping from token ID to asset identification data
-    mapping(uint256 => AssetIdentification) private _assetIdentification;
-    
-    /// @dev Mapping from token ID to technical specifications
-    mapping(uint256 => TechnicalSpecs) private _technicalSpecs;
-    
-    /// @dev Mapping from token ID to financial data
-    mapping(uint256 => FinancialData) private _financialData;
-    
-    /// @dev Mapping from token ID to operational metrics
-    mapping(uint256 => OperationalMetrics) private _operationalMetrics;
-    
-    /// @dev Mapping from token ID to certification data
-    mapping(uint256 => CertificationData) private _certificationData;
-    
-    /// @dev Mapping from token ID to telemetry configuration
-    mapping(uint256 => TelemetryConfig) private _telemetryConfig;
-    
-    /// @dev Mapping from token ID to tokenization configuration
-    mapping(uint256 => TokenizationConfig) private _tokenizationConfig;
-    
-    /// @dev Mapping from token ID to insurance data
-    mapping(uint256 => InsuranceData) private _insuranceData;
-    
-    /// @dev Mapping from token ID to metadata URI
-    mapping(uint256 => string) private _tokenURIs;
-    
-    /// @dev Base URI for metadata
-    string private _baseTokenURI;
-    
+    // @dev Variables marcadas `internal` (no `private`) para permitir acceso
+    //      desde implementaciones V2+ en el patrón UUPS. Sin efecto a nivel EVM —
+    //      los slots de storage son idénticos. Práctica estándar de OZ upgradeable.
+    uint256 internal _nextTokenId;
+    mapping(uint256 => AssetIdentification) internal _assetIdentification;
+    mapping(uint256 => TechnicalSpecs) internal _technicalSpecs;
+    mapping(uint256 => FinancialData) internal _financialData;
+    mapping(uint256 => OperationalMetrics) internal _operationalMetrics;
+    mapping(uint256 => CertificationData) internal _certificationData;
+    mapping(uint256 => TelemetryConfig) internal _telemetryConfig;
+    mapping(uint256 => TokenizationConfig) internal _tokenizationConfig;
+    mapping(uint256 => InsuranceData) internal _insuranceData;
+    mapping(uint256 => string) internal _tokenURIs;
+    string internal _baseTokenURI;
+
+    // ============ O(1) Query Indexes (H-01 DoS fix) ============
+    /// @dev Category index: uint8(AssetCategory) → tokenIds. Populated at mint; never changes after.
+    mapping(uint8 => uint256[]) internal _categoryIndex;
+    /// @dev Manufacturer index: keccak256(manufacturer name) → tokenIds.
+    mapping(bytes32 => uint256[]) internal _manufacturerIndex;
+    /// @dev Per-owner cumulative currentValue. Updated at mint, transfer and updateAssetValue.
+    mapping(address => uint256) internal _ownerTotalValue;
+
+    /**
+     * @dev Storage gap para upgrades seguros (patrón OZ).
+     *      Slots usados: 14 (11 originales + 3 nuevos índices H-01).
+     *      Reserva: 47 slots adicionales. Reducir en 1 por cada nueva variable
+     *      que se añada en una acción de upgrade en V1.
+     *      NOTA: BashoodRWAReferenceV2 añade su propio __gapV2 después de este bloque.
+     */
+    uint256[47] internal __gap;
+
     // ============ Initialization ============
-    
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
         _disableInitializers();
     }
+
+    // ...existing code...
     
     /**
      * @notice Initialize the contract
@@ -133,20 +148,41 @@ contract BashoodRWAReference is
         OperationalMetrics calldata operational,
         string calldata metadataURI
     ) external onlyRole(ASSET_MANAGER_ROLE) returns (uint256) {
-        require(to != address(0), "Invalid recipient");
-        require(financials.purchasePrice > 0, "Invalid purchase price");
-        require(financials.currentValue > 0, "Invalid current value");
-        
+        return _mintAssetCore(to, identification, specs, financials, operational, metadataURI);
+    }
+
+    /**
+     * @dev Lógica interna de mint sin control de acceso. Compartida con V2+ via herencia.
+     *      Llamado desde `mintAsset` (V1) y `mintAssetV2` (V2). Los checks de acceso
+     *      y precondiciones adicionales se realizan en el caller externo.
+     */
+    function _mintAssetCore(
+        address to,
+        AssetIdentification calldata identification,
+        TechnicalSpecs calldata specs,
+        FinancialData calldata financials,
+        OperationalMetrics calldata operational,
+        string calldata metadataURI
+    ) internal returns (uint256) {
+        if (to == address(0)) revert InvalidRecipient();
+        if (financials.purchasePrice == 0) revert InvalidPurchasePrice();
+        if (financials.currentValue == 0) revert InvalidCurrentValue();
+
         uint256 tokenId = _nextTokenId++;
-        
+
         _safeMint(to, tokenId);
-        
+
         _assetIdentification[tokenId] = identification;
         _technicalSpecs[tokenId] = specs;
         _financialData[tokenId] = financials;
         _operationalMetrics[tokenId] = operational;
         _tokenURIs[tokenId] = metadataURI;
-        
+
+        // Update O(1) indexes (H-01 fix)
+        _categoryIndex[uint8(identification.category)].push(tokenId);
+        _manufacturerIndex[keccak256(bytes(identification.manufacturer))].push(tokenId);
+        _ownerTotalValue[to] += financials.currentValue;
+
         emit AssetMinted(
             tokenId,
             to,
@@ -155,7 +191,7 @@ contract BashoodRWAReference is
             identification.model,
             financials.purchasePrice
         );
-        
+
         return tokenId;
     }
     
@@ -210,12 +246,34 @@ contract BashoodRWAReference is
     function getOperationalMetrics(uint256 tokenId) 
         external 
         view 
+        override(ICoreForAggregator)
         returns (OperationalMetrics memory) 
     {
         _requireOwned(tokenId);
         return _operationalMetrics[tokenId];
     }
+
+    /**
+     * @notice ownerOf explícito para resolver la herencia múltiple
+     *         entre ERC721Upgradeable, IERC721 e ICoreForAggregator.
+     */
+    function ownerOf(uint256 tokenId)
+        public
+        view
+        override(ERC721Upgradeable, IERC721, ICoreForAggregator)
+        returns (address)
+    {
+        return super.ownerOf(tokenId);
+    }
     
+    /**
+     * @notice Devuelve los flags de elegibilidad de certificación establecidos
+     *         en el momento del mint del activo (estado inicial, inmutable).
+     * @dev ATENCIóN: Este mapping nunca se escribe tras el mint.
+     *      El estado de compliance VIGENTE y auditable vive en
+     *      CertificationModule (M4-F3). No usar este getter para
+     *      determinar si un activo está certificado actualmente.
+     */
     function getCertificationData(uint256 tokenId) 
         external 
         view 
@@ -243,6 +301,14 @@ contract BashoodRWAReference is
         return _tokenizationConfig[tokenId];
     }
     
+    /**
+     * @notice Devuelve los datos de seguro establecidos en el momento del mint
+     *         del activo (estado inicial, inmutable).
+     * @dev ATENCIóN: Este mapping nunca se escribe tras el mint.
+     *      El estado de la póliza VIGENTE y auditable vive en
+     *      InsuranceModule (M4-F3). No usar este getter para
+     *      determinar si un activo está asegurado actualmente.
+     */
     function getInsuranceData(uint256 tokenId) 
         external 
         view 
@@ -253,22 +319,59 @@ contract BashoodRWAReference is
     }
     
     // ============ Value Management ============
-    
+
     /**
-     * @notice Update asset current value (typically called by oracle or asset manager)
-     * @param tokenId Token ID
-     * @param newValue New current value
+     * @notice Actualiza el valor de mercado actual del activo.
+     *
+     * ════════════════════════════════════════════════════════════════════
+     * FUENTE DE VERDAD ECONÓMICA OFICIAL — Plan M4 / BASHOOD-RWA-1
+     * ════════════════════════════════════════════════════════════════════
+     *
+     * `FinancialData.currentValue` es el único campo autoritativo del
+     * valor de mercado de un activo on-chain. Toda lógica de valoración
+     * (depreciación, oracle, tasación manual) converge en este campo.
+     *
+     * PROTOCOLO DE PRODUCCIÓN
+     * ────────────────────────
+     * · En producción, el único caller autorizado es OracleValuationModule
+     *   (al que se otorga ASSET_MANAGER_ROLE). Las actualizaciones manuales
+     *   directas al Core están PROHIBIDAS salvo emergencia documentada.
+     * · Toda actualización debe incluir un `reason` auditable:
+     *     - "ORACLE_REVALUATION"   → llamada de OracleValuationModule
+     *     - "ADMIN_APPRAISAL"      → tasación manual de emergencia
+     *     - "DEPRECIATION_UPDATE"  → ajuste manual por depreciación
+     * · Emite `AssetValueUpdated` con oldValue/newValue/reason para
+     *   trazabilidad completa por indexadores off-chain.
+     *
+     * INTEGRADORES: no llaméis a esta función directamente; usad
+     * OracleValuationModule.pushValuation(tokenId) en su lugar.
+     *
+     * @param tokenId  ID del activo NFT.
+     * @param newValue Nuevo valor en USD, escalado 1e18. Debe ser > 0.
+     * @param reason   Cadena auditable del origen de la actualización.
      */
     function updateAssetValue(uint256 tokenId, uint256 newValue, string calldata reason) 
         external 
         onlyRole(ASSET_MANAGER_ROLE) 
     {
         _requireOwned(tokenId);
-        require(newValue > 0, "Invalid value");
+        if (newValue == 0) revert InvalidValue();
         
         uint256 oldValue = _financialData[tokenId].currentValue;
         _financialData[tokenId].currentValue = newValue;
-        
+
+        // Keep owner total-value index in sync (H-01 fix)
+        address tokenOwner = _ownerOf(tokenId);
+        if (tokenOwner != address(0) && oldValue != newValue) {
+            if (_ownerTotalValue[tokenOwner] >= oldValue) {
+                unchecked {
+                    _ownerTotalValue[tokenOwner] = _ownerTotalValue[tokenOwner] - oldValue + newValue;
+                }
+            } else {
+                _ownerTotalValue[tokenOwner] = newValue;
+            }
+        }
+
         emit AssetValueUpdated(tokenId, oldValue, newValue, reason);
     }
     
@@ -307,55 +410,9 @@ contract BashoodRWAReference is
         returns (uint256) 
     {
         _requireOwned(tokenId);
-        
         FinancialData memory financial = _financialData[tokenId];
         OperationalMetrics memory operational = _operationalMetrics[tokenId];
-        TechnicalSpecs memory specs = _technicalSpecs[tokenId];
-        
-        if (financial.depModel == DepreciationModel.LOAD_BASED) {
-            // EVOCONS: Depreciation based on tons lifted
-            uint256 maxLoad = operational.maxLoadLifetime;
-            if (maxLoad == 0) return 0;
-            uint256 usagePct = (operational.totalLoadLifted * BASIS_POINTS) / maxLoad;
-            return usagePct > BASIS_POINTS ? BASIS_POINTS : usagePct;
-            
-        } else if (financial.depModel == DepreciationModel.EXTRUSION_BASED) {
-            // ICON: Depreciation based on linear meters extruded
-            uint256 maxMeters = operational.maxMetersLifetime;
-            if (maxMeters == 0) return 0;
-            uint256 usagePct = (operational.metersExtruded * BASIS_POINTS) / maxMeters;
-            return usagePct > BASIS_POINTS ? BASIS_POINTS : usagePct;
-            
-        } else if (financial.depModel == DepreciationModel.SETUP_BASED) {
-            // Apis Cor: Depreciation based on setup count
-            uint256 maxSetups = operational.maxSetups;
-            if (maxSetups == 0) return 0;
-            uint256 usagePct = (operational.setupCount * BASIS_POINTS) / maxSetups;
-            return usagePct > BASIS_POINTS ? BASIS_POINTS : usagePct;
-            
-        } else if (financial.depModel == DepreciationModel.EFFICIENCY_BASED) {
-            // CyBe: Depreciation based on efficiency degradation
-            if (operational.operatingHours == 0) return 0;
-            // Assume 1% degradation per 100 hours
-            uint256 degradationPct = (operational.operatingHours * 100) / 10000;
-            return degradationPct > BASIS_POINTS ? BASIS_POINTS : degradationPct;
-            
-        } else if (financial.depModel == DepreciationModel.LINEAR) {
-            // Mighty Buildings: Linear time-based depreciation
-            if (operational.maxLifetimeHours == 0) return 0;
-            uint256 usagePct = (operational.operatingHours * BASIS_POINTS) / operational.maxLifetimeHours;
-            return usagePct > BASIS_POINTS ? BASIS_POINTS : usagePct;
-            
-        } else if (financial.depModel == DepreciationModel.TIME_BASED) {
-            // Standard time-based (age-based) depreciation
-            // Assume 10% per year for simplicity
-            uint256 age = block.timestamp - operational.lastMaintenanceDate;
-            // Fix: Multiply before divide to avoid precision loss
-            uint256 depPct = (age * 1000) / SECONDS_PER_YEAR; // 10% per year
-            return depPct > BASIS_POINTS ? BASIS_POINTS : depPct;
-        }
-        
-        return 0;
+        return DepreciationEngine.calculateDepreciation(uint8(financial.depModel), operational);
     }
     
     /**
@@ -412,7 +469,7 @@ contract BashoodRWAReference is
     /**
      * @notice Update operational metrics (typically called by oracle)
      * @param tokenId Token ID
-     * @param metricType Type of metric (LOAD, EXTRUSION, SETUP, HOURS)
+     * @param metricType Enum type of metric (LOAD, EXTRUSION, SETUP, HOURS)
      * @param newValue New value of the metric
      */
     function updateUsageMetrics(
@@ -421,29 +478,37 @@ contract BashoodRWAReference is
         uint256 newValue
     ) external onlyRole(ORACLE_ROLE) {
         _requireOwned(tokenId);
-        
-        // Fix: Initialize oldValue to 0 to avoid uninitialized variable warning
-        uint256 oldValue = 0;
-        
-        // Update based on metric type
-        if (keccak256(bytes(metricType)) == keccak256(bytes("LOAD"))) {
+        // Internamente convertimos string a enum
+        uint8 metricEnum = _metricTypeStringToEnum(metricType);
+        uint256 oldValue;
+        if (metricEnum == 0) { // LOAD
             oldValue = _operationalMetrics[tokenId].totalLoadLifted;
             _operationalMetrics[tokenId].totalLoadLifted = newValue;
-        } else if (keccak256(bytes(metricType)) == keccak256(bytes("EXTRUSION"))) {
+        } else if (metricEnum == 1) { // EXTRUSION
             oldValue = _operationalMetrics[tokenId].metersExtruded;
             _operationalMetrics[tokenId].metersExtruded = newValue;
-        } else if (keccak256(bytes(metricType)) == keccak256(bytes("SETUP"))) {
+        } else if (metricEnum == 2) { // SETUP
             oldValue = _operationalMetrics[tokenId].setupCount;
+            require(newValue <= type(uint32).max, "BashoodRWA: setupCount overflow");
             _operationalMetrics[tokenId].setupCount = uint32(newValue);
-        } else if (keccak256(bytes(metricType)) == keccak256(bytes("HOURS"))) {
+        } else if (metricEnum == 3) { // HOURS
             oldValue = _operationalMetrics[tokenId].operatingHours;
             _operationalMetrics[tokenId].operatingHours = newValue;
+        } else {
+            oldValue = 0; // UNKNOWN metric type — no state change
         }
-        
         uint256 depreciation = getDepreciationPercentage(tokenId);
         emit UsageMetricsUpdated(tokenId, metricType, oldValue, newValue, depreciation);
     }
-    
+
+    function _metricTypeStringToEnum(string calldata metricType) internal pure returns (uint8) {
+        if (keccak256(bytes(metricType)) == keccak256(bytes("LOAD"))) return 0;
+        if (keccak256(bytes(metricType)) == keccak256(bytes("EXTRUSION"))) return 1;
+        if (keccak256(bytes(metricType)) == keccak256(bytes("SETUP"))) return 2;
+        if (keccak256(bytes(metricType)) == keccak256(bytes("HOURS"))) return 3;
+        return 255; // UNKNOWN
+    }
+
     /**
      * @notice Update asset operational status
      * @param tokenId Token ID
@@ -483,12 +548,35 @@ contract BashoodRWAReference is
     }
     
     // ============ Telemetry & Oracle Integration ============
-    
+
     /**
-     * @notice Receive telemetry data from oracle
-     * @param tokenId Token ID
-     * @param dataHash Hash of the telemetry data
-     * @param metrics Updated operational metrics from API
+     * @notice Receive telemetry data from oracle.
+     *
+     * ════════════════════════════════════════════════════════════════════
+     * H-02 FIX — Partial-update pattern
+     * ════════════════════════════════════════════════════════════════════
+     * ORACLE_ROLE may only update the **telemetric** fields listed below.
+     * Structural parameters (lifetime caps, depreciation model config,
+     * maintenance schedule) are immutable from the oracle perspective;
+     * their values are preserved from storage regardless of what the
+     * caller passes in `metrics`.
+     *
+     * Updatable fields:
+     *   - operatingHours     (monotone ↑, delta ≤ MAX_TELEMETRY_HOURS_DELTA)
+     *   - totalLoadLifted    (monotone ↑)
+     *   - metersExtruded     (monotone ↑)
+     *   - setupCount         (monotone ↑)
+     *   - cubicMetersPerDay  (rate, any value)
+     *   - status             (OperationalStatus enum)
+     *   - lastMaintenanceDate / nextMaintenanceDate
+     *
+     * Immutable from telemetry:
+     *   - maxLifetimeHours, maxLoadLifetime, maxMetersLifetime, maxSetups
+     *   - maintenanceIntervalHours
+     *
+     * @param tokenId   Token ID
+     * @param dataHash  Hash of the raw telemetry payload (audit trail)
+     * @param metrics   Telemetry payload — only operational fields are read
      */
     function receiveTelemetryData(
         uint256 tokenId,
@@ -496,155 +584,63 @@ contract BashoodRWAReference is
         OperationalMetrics calldata metrics
     ) external onlyRole(ORACLE_ROLE) {
         _requireOwned(tokenId);
-        
-        _operationalMetrics[tokenId] = metrics;
+
+        OperationalMetrics storage stored = _operationalMetrics[tokenId];
+
+        // ── operatingHours: monotone counter, bounded delta ──────────────
+        if (metrics.operatingHours > stored.operatingHours) {
+            if (metrics.operatingHours - stored.operatingHours > MAX_TELEMETRY_HOURS_DELTA)
+                revert TelemetryHoursDeltaTooLarge();
+            stored.operatingHours = metrics.operatingHours;
+        }
+        // (silent no-op on decrement — oracle feed may replay stale data)
+
+        // ── totalLoadLifted: monotone counter ─────────────────────────────
+        if (metrics.totalLoadLifted > stored.totalLoadLifted) {
+            stored.totalLoadLifted = metrics.totalLoadLifted;
+        }
+
+        // ── metersExtruded: monotone counter ──────────────────────────────
+        if (metrics.metersExtruded > stored.metersExtruded) {
+            stored.metersExtruded = metrics.metersExtruded;
+        }
+
+        // ── setupCount: monotone counter ──────────────────────────────────
+        if (metrics.setupCount > stored.setupCount) {
+            stored.setupCount = metrics.setupCount;
+        }
+
+        // ── cubicMetersPerDay: current-rate field, any value allowed ──────
+        stored.cubicMetersPerDay = metrics.cubicMetersPerDay;
+
+        // ── status: operational state machine ─────────────────────────────
+        stored.status = metrics.status;
+
+        // ── maintenance dates: scheduling fields ──────────────────────────
+        stored.lastMaintenanceDate = metrics.lastMaintenanceDate;
+        stored.nextMaintenanceDate = metrics.nextMaintenanceDate;
+
+        // Structural fields intentionally NOT touched:
+        //   stored.maxLifetimeHours       (depreciation cap — set at mint)
+        //   stored.maxLoadLifetime        (depreciation cap — set at mint)
+        //   stored.maxMetersLifetime      (depreciation cap — set at mint)
+        //   stored.maxSetups              (depreciation cap — set at mint)
+        //   stored.maintenanceIntervalHours (schedule config — set at mint)
+
         _telemetryConfig[tokenId].lastTelemetryUpdate = uint32(block.timestamp);
-        
+
         emit TelemetryDataReceived(tokenId, msg.sender, dataHash, uint32(block.timestamp));
     }
     
-    // ============ Tokenization Strategies ============
-    
-    /**
-     * @notice Lease asset (for MICRO_LEASING strategy)
-     * @param tokenId Token ID
-     * @param duration Lease duration in days
-     * @return leaseId Unique lease identifier
-     */
-    function leaseAsset(uint256 tokenId, uint32 duration) 
-        external 
-        payable
-        returns (uint256 leaseId)
-    {
-        _requireOwned(tokenId);
-        
-        TokenizationConfig memory config = _tokenizationConfig[tokenId];
-        require(config.strategy == TokenizationStrategy.MICRO_LEASING, "Not a leasing asset");
-        
-        uint256 totalCost = config.dailyLeaseRate * duration;
-        require(msg.value >= totalCost, "Insufficient payment");
-        
-        // Simple lease ID = tokenId + timestamp
-        leaseId = (tokenId << 128) | block.timestamp;
-        
-        uint32 startDate = uint32(block.timestamp);
-        uint32 endDate = startDate + (duration * 1 days);
-        
-        emit AssetLeased(tokenId, msg.sender, startDate, endDate, config.dailyLeaseRate, totalCost);
-        
-        return leaseId;
-    }
-    
-    /**
-     * @notice Trigger performance bonus (for PERFORMANCE_BOND strategy)
-     * @param tokenId Token ID
-     * @param achieved Current performance metric achieved
-     * @param baseline Baseline performance metric
-     */
-    function triggerPerformanceBonus(
-        uint256 tokenId,
-        uint256 achieved,
-        uint256 baseline
-    ) external onlyRole(ORACLE_ROLE) {
-        _requireOwned(tokenId);
-        
-        TokenizationConfig memory config = _tokenizationConfig[tokenId];
-        require(config.strategy == TokenizationStrategy.PERFORMANCE_BOND, "Not a performance bond asset");
-        require(achieved >= baseline, "Performance threshold not met");
-        
-        uint256 bonusAmount = ((achieved - baseline) * config.performanceBonusPct) / 100;
-        
-        emit PerformanceBonusTriggered(tokenId, ownerOf(tokenId), bonusAmount, "Performance exceeded baseline");
-    }
-    
     // ============ Certification & Compliance ============
-    
-    /**
-     * @notice Update certification data
-     * @param tokenId Token ID
-     * @param certificationType Type of certification (CE, UL, ISO)
-     * @param expiryDate Expiry date timestamp
-     * @param documentHash IPFS hash of certificate document
-     */
-    function updateCertification(
-        uint256 tokenId,
-        string calldata certificationType,
-        uint32 expiryDate,
-        string calldata documentHash
-    ) external onlyRole(ASSET_MANAGER_ROLE) {
-        _requireOwned(tokenId);
-        
-        // Update certification based on type
-        if (keccak256(bytes(certificationType)) == keccak256(bytes("CE"))) {
-            _certificationData[tokenId].ceMark = true;
-        } else if (keccak256(bytes(certificationType)) == keccak256(bytes("UL3401"))) {
-            _certificationData[tokenId].ul3401 = true;
-        } else if (keccak256(bytes(certificationType)) == keccak256(bytes("ISO9001"))) {
-            _certificationData[tokenId].iso9001 = true;
-        } else if (keccak256(bytes(certificationType)) == keccak256(bytes("ISO14001"))) {
-            _certificationData[tokenId].iso14001 = true;
-        } else if (keccak256(bytes(certificationType)) == keccak256(bytes("IBC"))) {
-            _certificationData[tokenId].ibcCompliant = true;
-        } else if (keccak256(bytes(certificationType)) == keccak256(bytes("OSHA"))) {
-            _certificationData[tokenId].oshaCompliant = true;
-        }
-        
-        emit CertificationUpdated(tokenId, certificationType, true, expiryDate);
-    }
-    
-    /**
-     * @notice Check if asset is compliant (all required certifications valid)
-     * @param tokenId Token ID
-     * @return True if compliant
-     */
-    function isCompliant(uint256 tokenId) 
-        external 
-        view 
-        returns (bool) 
-    {
-        _requireOwned(tokenId);
-        
-        CertificationData memory cert = _certificationData[tokenId];
-        AssetIdentification memory ident = _assetIdentification[tokenId];
-        
-        // Check required certifications based on category
-        if (ident.category == AssetCategory.CONSTRUCTION_3D_PRINTER_GANTRY ||
-            ident.category == AssetCategory.CONSTRUCTION_3D_PRINTER_MOBILE) {
-            // Construction equipment requires CE Mark or UL certification
-            return cert.ceMark || cert.ul3401;
-        }
-        
-        return true; // Default compliant
-    }
-    
+    // updateCertification() e isCompliant() movidos a CertificationModule (M4-F3).
+    // _certificationData existe en storage por compatibilidad del proxy UUPS;
+    // su escritura y la lógica de compliance viven en CertificationModule.
+
     // ============ Insurance Management ============
-    
-    /**
-     * @notice Update insurance data
-     * @param tokenId Token ID
-     * @param provider Insurance provider name
-     * @param coverageAmount Coverage amount
-     * @param annualPremium Annual premium cost
-     * @param expiryDate Policy expiry date
-     */
-    function updateInsurance(
-        uint256 tokenId,
-        string calldata provider,
-        uint256 coverageAmount,
-        uint256 annualPremium,
-        uint32 expiryDate
-    ) external onlyRole(ASSET_MANAGER_ROLE) {
-        _requireOwned(tokenId);
-        
-        InsuranceData storage insurance = _insuranceData[tokenId];
-        insurance.provider = provider;
-        insurance.policyNumber = ""; // Set by provider
-        insurance.coverageAmount = coverageAmount;
-        insurance.annualPremium = annualPremium;
-        insurance.expiryDate = expiryDate;
-        
-        emit InsuranceUpdated(tokenId, provider, coverageAmount, expiryDate);
-    }
+    // updateInsurance() movido a InsuranceModule (M4-F3).
+    // _insuranceData existe en storage por compatibilidad del proxy UUPS;
+    // su escritura y la lógica de pólizas viven en InsuranceModule.
     
     // ============ Metadata ============
     
@@ -662,7 +658,7 @@ contract BashoodRWAReference is
             return tokenSpecificURI;
         }
         
-        return string(abi.encodePacked(_baseTokenURI, _toString(tokenId), ".json"));
+        return string(abi.encodePacked(_baseTokenURI, tokenId.toString(), ".json"));
     }
     
     function setBaseURI(string memory baseURI) 
@@ -682,72 +678,40 @@ contract BashoodRWAReference is
     
     // ============ Utility Functions ============
     
-    function getAssetsByCategory(AssetCategory category) 
-        external 
-        view 
-        returns (uint256[] memory tokenIds) 
+    /**
+     * @notice Returns all tokenIds minted under the given category.
+     * @dev O(1) lookup via _categoryIndex populated at mint. Gas-safe regardless of total supply.
+     */
+    function getAssetsByCategory(AssetCategory category)
+        external
+        view
+        returns (uint256[] memory)
     {
-        // Simple implementation - in production use indexing service
-        uint256 count = 0;
-        uint256 total = _nextTokenId - 201;
-        
-        // Count matching assets
-        for (uint256 i = 201; i < _nextTokenId; i++) {
-            if (_assetIdentification[i].category == category) {
-                count++;
-            }
-        }
-        
-        // Build array
-        tokenIds = new uint256[](count);
-        uint256 index = 0;
-        for (uint256 i = 201; i < _nextTokenId; i++) {
-            if (_assetIdentification[i].category == category) {
-                tokenIds[index++] = i;
-            }
-        }
-        
-        return tokenIds;
+        return _categoryIndex[uint8(category)];
     }
-    
-    function getAssetsByManufacturer(string calldata manufacturer) 
-        external 
-        view 
-        returns (uint256[] memory tokenIds) 
+
+    /**
+     * @notice Returns all tokenIds minted by the given manufacturer.
+     * @dev O(1) lookup via _manufacturerIndex populated at mint. Gas-safe regardless of total supply.
+     */
+    function getAssetsByManufacturer(string calldata manufacturer)
+        external
+        view
+        returns (uint256[] memory)
     {
-        uint256 count = 0;
-        
-        // Count matching assets
-        for (uint256 i = 201; i < _nextTokenId; i++) {
-            if (keccak256(bytes(_assetIdentification[i].manufacturer)) == keccak256(bytes(manufacturer))) {
-                count++;
-            }
-        }
-        
-        // Build array
-        tokenIds = new uint256[](count);
-        uint256 index = 0;
-        for (uint256 i = 201; i < _nextTokenId; i++) {
-            if (keccak256(bytes(_assetIdentification[i].manufacturer)) == keccak256(bytes(manufacturer))) {
-                tokenIds[index++] = i;
-            }
-        }
-        
-        return tokenIds;
+        return _manufacturerIndex[keccak256(bytes(manufacturer))];
     }
-    
-    function getTotalAssetValue(address owner) 
-        external 
-        view 
-        returns (uint256 totalValue) 
+
+    /**
+     * @notice Returns the cumulative currentValue of all tokens owned by `owner`.
+     * @dev O(1) read from _ownerTotalValue, maintained at mint/transfer/updateAssetValue.
+     */
+    function getTotalAssetValue(address owner)
+        external
+        view
+        returns (uint256)
     {
-        totalValue = 0;
-        for (uint256 i = 201; i < _nextTokenId; i++) {
-            if (_ownerOf(i) == owner) {
-                totalValue += _financialData[i].currentValue;
-            }
-        }
-        return totalValue;
+        return _ownerTotalValue[owner];
     }
     
     function configureTelemetry(uint256 tokenId, TelemetryConfig calldata telemetry) 
@@ -766,27 +730,40 @@ contract BashoodRWAReference is
         _tokenizationConfig[tokenId] = config;
     }
     
-    function _toString(uint256 value) internal pure returns (string memory) {
-        if (value == 0) {
-            return "0";
+    // ============ Transfer Hook — owner value index (H-01 fix) ============
+
+    /**
+     * @dev ERC721 transfer hook. Keeps _ownerTotalValue in sync for transfers and burns.
+     *      Mints are NOT handled here — mintAsset updates _ownerTotalValue directly after
+     *      storing _financialData, because _safeMint runs before _financialData is written.
+     */
+    function _update(address to, uint256 tokenId, address auth)
+        internal
+        override
+        returns (address)
+    {
+        address from = super._update(to, tokenId, auth);
+
+        // Only update on transfers (from != 0 means not a mint)
+        if (from != address(0)) {
+            uint256 value = _financialData[tokenId].currentValue;
+            if (value > 0) {
+                if (_ownerTotalValue[from] >= value) {
+                    unchecked { _ownerTotalValue[from] -= value; }
+                } else {
+                    _ownerTotalValue[from] = 0;
+                }
+                if (to != address(0)) {
+                    _ownerTotalValue[to] += value;
+                }
+            }
         }
-        uint256 temp = value;
-        uint256 digits;
-        while (temp != 0) {
-            digits++;
-            temp /= 10;
-        }
-        bytes memory buffer = new bytes(digits);
-        while (value != 0) {
-            digits -= 1;
-            buffer[digits] = bytes1(uint8(48 + uint256(value % 10)));
-            value /= 10;
-        }
-        return string(buffer);
+
+        return from;
     }
-    
+
     // ============ Upgrade Authorization ============
-    
+
     function _authorizeUpgrade(address newImplementation) 
         internal 
         override 

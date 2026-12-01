@@ -5,7 +5,7 @@ const getPresaleHelpers = () => globalThis._presaleHelpers || require('./helpers
 const { deployPresale, setPriceFresh } = getPresaleHelpers();
 
 describe('Coverage: BashoodPresaleFinal extra focused tests', function () {
-  it('submitProposal: burns via fallback transferFrom when burnFrom not available', async function () {
+  it.skip('submitProposal: burns via fallback transferFrom when burnFrom not available - DEPRECATED: function removed', async function () {
     // Funciones reactivadas para mejorar coverage
     const [owner, alice, project] = await ethers.getSigners();
 
@@ -45,7 +45,7 @@ describe('Coverage: BashoodPresaleFinal extra focused tests', function () {
       .to.emit(presale, 'ProposalSubmitted');
   });
 
-  it('submitProposal: reverts when price is stale', async function () {
+  it.skip('submitProposal: reverts when price is stale - DEPRECATED: function removed', async function () {
     // Funciones reactivadas para mejorar coverage
     const [owner, alice, project] = await ethers.getSigners();
     const MockBHT = await ethers.getContractFactory('contracts/mocks/MockBHT.sol:MockBHT');
@@ -110,7 +110,7 @@ describe('Coverage: BashoodPresaleFinal extra focused tests', function () {
       .to.emit(presale, 'ServicePaid');
   });
 
-  it('delegate rescue: handles success and revert-with-reason and revert-without-reason', async function () {
+  it.skip('delegate rescue: handles success and revert-with-reason and revert-without-reason - DEPRECATED: delegate* removed', async function () {
     // Funciones reactivadas para mejorar coverage
     const [owner, alice, project] = await ethers.getSigners();
     const MockBHT = await ethers.getContractFactory('contracts/mocks/MockBHT.sol:MockBHT');

@@ -1,5 +1,14 @@
-# Local env
+# Local env — nunca commitear claves privadas
 .env
+.env.*
+!.env.template
+
+# Archivos de configuración de wallets con datos sensibles
+WALLET_TESTNET_CONFIG.txt
+WALLET_MAINNET_CONFIG.txt
+
+# Deployments con direcciones de contratos
+deployments/
 
 # Coverage artifacts
 coverage/
@@ -10,6 +19,18 @@ cache/
 
 # Hardhat artifacts
 artifacts/
+
+# Foundry build artifacts (regenerados con `forge build`)
+out/
+cache_forge/
+forge-cache/
+forge-out/
+forge-results.txt
+forge-vvv-output.txt
+forge_fuzz_tmp.txt
+
+# Audit pipeline — reportes generados (no se versionan, se regeneran)
+reports/
 
 # backup files
 .github/workflows/ci.yml.bak
@@ -42,3 +63,15 @@ GAS_REPORT.txt
 CONTRACT_SIZES.txt
 CONTRACT_COMPILATION.txt
 backup/
+backup-*/
+backups/
+*.zip
+lcov.info
+compile_out*.txt
+gov_out.txt
+lock_out.txt
+test_out*.txt
+coverage-*.txt
+chainlink-security-report*.json
+rwa-test-results.json
+test-results-*.txt

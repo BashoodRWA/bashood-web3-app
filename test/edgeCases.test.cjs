@@ -21,7 +21,7 @@ describe("BashoodPresaleFinal - Edge Cases", function () {
   priceFeed = await MockFeed.deploy(8, ethers.parseUnits('2000', 8));
     await priceFeed.waitForDeployment();
     const Validator = await ethers.getContractFactory("ReferralValidator");
-    const validator = await Validator.deploy(deployer.address);
+    const validator = await Validator.deploy(deployer.address, ethers.ZeroAddress, 0, 0);
     await validator.waitForDeployment();
     const BashoodReferral = await ethers.getContractFactory("contracts/BashoodReferral.sol:BashoodReferral");
     const referral = await BashoodReferral.deploy(
@@ -84,7 +84,7 @@ describe("BashoodPresaleFinal - Edge Cases", function () {
     ).to.be.revertedWith("Invalid price");
   });
 
-  it("revierta si se intenta finalizar una propuesta inexistente", async function () {
+  it.skip("revierta si se intenta finalizar una propuesta inexistente - DEPRECATED: finalizeProposal removed", async function () {
     await expect(
       presale.connect(admin).finalizeProposal(999)
     ).to.be.reverted;

@@ -24,6 +24,9 @@ import "./interfaces/IBashoodRescue.sol";
 
 // Interfaz mínima para burnFrom
 interface IBashoodToken {
+    /// @notice Burns tokens from a specified account (requires prior approval)
+    /// @param account The address from which tokens will be burned
+    /// @param amount The amount of tokens to burn
     function burnFrom(address account, uint256 amount) external;
 }
 
@@ -47,22 +50,28 @@ error MaxPerUserExceeded();
 error InvalidPrice();
 error StalePrice();
 
+/**
+ * @title BashoodPresaleFinal
+ * @author Bashood Team
+ * @notice NFT presale contract with ETH and BHT payment, Chainlink oracle, referral system, and rescue mechanisms.
+ * @dev Uses AccessControl (ADMIN_ROLE, EMERGENCY_ROLE, WHITELIST_ROLE), ReentrancyGuard, Pausable.
+ *      Implements IERC1155Receiver for holding NFTs. Integrates with Chainlink for ETH/USD pricing.
+ *
+ * @custom:security-contact security@bashood.io
+ *
+ * @custom:architecture FROZEN
+ *   Este contrato es un orquestador de presale. Su lógica interna está cerrada.
+ *   - NO añadir nueva lógica de negocio dentro de este contrato.
+ *   - Nueva funcionalidad → library externa o módulo independiente invocado por interfaz.
+ *   - Bytecode desplegado: 17.88 KB | Límite EVM: 24.0 KB | Margen: 6.12 KB (2026-03-23)
+ *   - Regla de tamaño: si un PR hace crecer el bytecode más de 0.5 KB, requiere revisión de arquitectura.
+ *   - Ver ARCHITECTURE.md en la raíz del repositorio para el razonamiento completo.
+ */
 contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver, Pausable {
     address public signerAddress;
     address public rescueContract;
     using SafeERC20 for IERC20;
     using Address for address;
-
-
-    // --- Proposals (reactivated for test coverage) ---
-    struct Proposal {
-        address proposer;       // 20 bytes
-        uint256 depositBHT;     // 32 bytes  
-        bool finalized;         // 1 byte
-        bytes data;             // Dynamic, stored separately
-    }
-    mapping(uint256 => Proposal) public proposals;
-    uint256 public nextProposalId = 1;
 
     // ParÃ¡metros para utilidad BHT y control de precios
     uint16 public bhtDiscountBps;
@@ -72,8 +81,6 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
     
     // Constantes optimizadas
     uint256 private constant _MAX_BPS = 10000;
-    uint256 private constant _PRECISION = 1e18;
-    uint8 private constant _DEFAULT_DECIMALS = 18;
 
 
 
@@ -105,16 +112,10 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
     mapping(address => bool) public hasPurchased;
     mapping(uint256 => bool) public allowedNftIds;
     mapping(bytes32 => bool) public usedHashes;
-    // Pull-payment scheduling for ETH forwards to project wallet
-    mapping(address => uint256) public pendingWithdrawals;
-    event PaymentScheduled(address indexed to, uint256 amount);
-    event PaymentClaimed(address indexed to, uint256 amount);
     uint256 public maxPerUser;
     bool public whitelistEnabled;
 
     // Eventos
-    event ProposalSubmitted(uint256 indexed id, address indexed proposer, uint256 depositBHT); // Reactivated
-    event ProposalFinalized(uint256 indexed id, address indexed finalizer); // Reactivated
     event DiscountBpsChanged(uint16 newDiscountBps);
     event BurnBpsChanged(uint16 newBurnBps);
     event OperationsWalletChanged(address newWallet);
@@ -123,51 +124,8 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
     event ServicePaid(bytes32 indexed serviceId, address indexed payer, uint256 fiatQuoteUsd, uint256 bhtAmount); // Reactivated
     event MilestonePaid(bytes32 indexed projectId, uint8 stage, address indexed payer, uint256 fiatQuoteUsd, uint256 bhtAmount); // Reactivated
     event AssetPurchased(address indexed buyer, uint256 indexed nftId, uint256 quantity, uint256 amount);
-    event Burned(address indexed user, uint256 amount);
     event NewBuyer(address indexed buyer);
     event PresaleFinalized(uint256 timestamp);
-
-    // === PROPOSAL SYSTEM - REACTIVATED FOR TEST COVERAGE ===
-    function submitProposal(bytes calldata data, uint256 depositBHT) external nonReentrant {
-    require(!paused(), "Pausable: paused");
-        if (depositBHT == 0) revert InvalidBHTDeposit();
-        if (bashoodToken.allowance(msg.sender, address(this)) < depositBHT) revert InvalidBHTDeposit();
-        if (burnBps > 1500) revert InvalidBurnBps();
-        if (operationsWallet == address(0)) revert InvalidWallet();
-        if (maxPriceStaleness == 0) revert InvalidPrice();
-        
-        // Validate oracle price using robust helper function
-        _getFreshPrice(); // Validate price but don't store
-        
-        // Quema el depósito
-    try IBashoodToken(address(bashoodToken)).burnFrom(msg.sender, depositBHT) {
-            emit Burned(msg.sender, depositBHT);
-            emit BHTBurned(msg.sender, depositBHT);
-        } catch {
-            bool burnOk = bashoodToken.transferFrom(msg.sender, 0x000000000000000000000000000000000000dEaD, depositBHT);
-            require(burnOk, "Burn transfer failed");
-            emit Burned(msg.sender, depositBHT);
-            emit BHTBurned(msg.sender, depositBHT);
-        }
-
-        proposals[nextProposalId] = Proposal({
-            proposer: msg.sender,
-            data: data,
-            depositBHT: depositBHT,
-            finalized: false
-        });
-        emit ProposalSubmitted(nextProposalId, msg.sender, depositBHT);
-        nextProposalId++;
-    }
-
-    function finalizeProposal(uint256 id) external onlyRole(ADMIN_ROLE) nonReentrant {
-    Proposal storage prop = proposals[id];
-    require(prop.proposer != address(0), "Proposal not found");
-    require(!prop.finalized, "Already finalized");
-        prop.finalized = true;
-        emit ProposalFinalized(id, msg.sender);
-    }
-    // === END PROPOSAL SYSTEM ===
 
         /// @notice Permite al admin configurar la wallet de operaciones
         function setOperationsWallet(address newWallet) external onlyRole(ADMIN_ROLE) {
@@ -179,6 +137,8 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
     AggregatorV3Interface public priceFeed;
 
     event PriceFeedChanged(address newFeed);
+    /// @notice Set the Chainlink price feed oracle address. Admin only.
+    /// @param newFeed Address of the AggregatorV3Interface oracle
     function setPriceFeed(address newFeed) external onlyRole(ADMIN_ROLE) {
         require(newFeed != address(0), "Zero address");
         priceFeed = AggregatorV3Interface(newFeed);
@@ -207,6 +167,20 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
         return uint256(answer);
     }
 
+    /// @dev Única fuente de verdad para validación del oracle. Retorna el precio y los decimales.
+    ///      Todos los mensajes de revert son idénticos a la implementación previa para que
+    ///      los tests existentes sigan pasando sin modificación.
+    function _getOracleData() internal view returns (int256 answer, uint8 decimals_) {
+        require(maxPriceStaleness > 0, "Staleness req");
+        require(address(priceFeed) != address(0), "PriceFeed req");
+        (uint80 roundId, int256 _answer, , uint256 updatedAt, uint80 answeredInRound) = priceFeed.latestRoundData();
+        require(_answer > 0, "Invalid price");
+        require(updatedAt > 0, "Price too stale");
+        require(block.timestamp - updatedAt <= maxPriceStaleness, "Price too stale");
+        require(answeredInRound >= roundId, "Incomplete round");
+        return (_answer, priceFeed.decimals());
+    }
+
     /// @notice Set the burn basis points (max 1500 = 15%)
     function setBurnBps(uint16 newBurnBps) external onlyRole(ADMIN_ROLE) {
         require(newBurnBps <= 1500, "Burn cap exceeded"); // 15% max
@@ -231,19 +205,15 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
         _unpause();
     }
 
-    // Helper to compute BHT amounts from a fiat quote in USD (18 decimals)
+    /// @notice Compute BHT token amount equivalent to a fiat quote in USD
+    /// @dev Fetches price from Chainlink oracle and applies staleness/validity checks.
+    ///      fiatQuoteUsd must use 18 decimals. Uses Math.mulDiv for precision.
+    /// @param fiatQuoteUsd The fiat amount in USD with 18 decimals
+    /// @return The equivalent amount of BHT tokens (18 decimals)
     function _bhtFromFiat(uint256 fiatQuoteUsd) internal view returns (uint256) {
-        require(maxPriceStaleness > 0, "Staleness req");
-        require(address(priceFeed) != address(0), "PriceFeed req");
-        (uint80 roundId, int256 answer, , uint256 updatedAt, uint80 answeredInRound) = priceFeed.latestRoundData();
-    require(answer > 0, "Invalid price");
-    require(updatedAt > 0, "Price too stale");
-        require(block.timestamp - updatedAt <= maxPriceStaleness, "Price too stale");
-        require(answeredInRound >= roundId, "Incomplete round");
-        uint8 decimals_ = priceFeed.decimals();
+        (int256 answer, uint8 decimals_) = _getOracleData();
         // fiatQuoteUsd has 18 decimals; answer has decimals_ decimals representing USD per BHT
         // bhtAmount = fiatQuoteUsd * (10 ** decimals_) / uint256(answer)
-        // Use mulDiv to avoid precision loss: (fiatQuoteUsd * 10**decimals_) / answer
         return Math.mulDiv(fiatQuoteUsd, 10 ** uint256(decimals_), uint256(answer));
     }
 
@@ -275,18 +245,14 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
         // Try to burn
         if (burnAmount > 0) {
             try IBashoodToken(address(bashoodToken)).burnFrom(msg.sender, burnAmount) {
-                emit Burned(msg.sender, burnAmount);
                 emit BHTBurned(msg.sender, burnAmount);
             } catch {
-                bool burnOk = bashoodToken.transferFrom(msg.sender, 0x000000000000000000000000000000000000dEaD, burnAmount);
-                require(burnOk, "Burn transfer failed");
-                emit Burned(msg.sender, burnAmount);
+                bashoodToken.safeTransferFrom(msg.sender, 0x000000000000000000000000000000000000dEaD, burnAmount);
                 emit BHTBurned(msg.sender, burnAmount);
             }
         }
         if (opsAmount > 0) {
-            bool opsOk = bashoodToken.transferFrom(msg.sender, operationsWallet, opsAmount);
-            require(opsOk, "Ops transfer failed");
+            bashoodToken.safeTransferFrom(msg.sender, operationsWallet, opsAmount);
         }
         emit ServicePaid(serviceId, msg.sender, fiatQuoteUsd, bhtAmount);
     }
@@ -314,18 +280,14 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
 
         if (burnAmount > 0) {
             try IBashoodToken(address(bashoodToken)).burnFrom(msg.sender, burnAmount) {
-                emit Burned(msg.sender, burnAmount);
                 emit BHTBurned(msg.sender, burnAmount);
             } catch {
-                bool burnOk = bashoodToken.transferFrom(msg.sender, 0x000000000000000000000000000000000000dEaD, burnAmount);
-                require(burnOk, "Burn transfer failed");
-                emit Burned(msg.sender, burnAmount);
+                bashoodToken.safeTransferFrom(msg.sender, 0x000000000000000000000000000000000000dEaD, burnAmount);
                 emit BHTBurned(msg.sender, burnAmount);
             }
         }
         if (opsAmount > 0) {
-            bool opsOk = bashoodToken.transferFrom(msg.sender, operationsWallet, opsAmount);
-            require(opsOk, "Ops transfer failed");
+            bashoodToken.safeTransferFrom(msg.sender, operationsWallet, opsAmount);
         }
         emit MilestonePaid(projectId, stage, msg.sender, fiatQuoteUsd, bhtAmount);
     }
@@ -352,7 +314,10 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
         _;
     }
 
-    // AsignaciÃ³n de roles para administraciÃ³n, emergencia y whitelist
+    /// @notice Assign admin, emergency, and whitelist roles to addresses
+    /// @param admin Address to receive ADMIN_ROLE
+    /// @param emergency Address to receive EMERGENCY_ROLE  
+    /// @param whitelist Address to receive WHITELIST_ROLE
     function assignRoles(address admin, address emergency, address whitelist) external onlyRole(DEFAULT_ADMIN_ROLE) {
         require(admin != address(0), "E1");
         require(emergency != address(0), "E2");
@@ -362,25 +327,32 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
         grantRole(WHITELIST_ROLE, whitelist);
     }
 
-    // Activar o desactivar la whitelist
+    /// @notice Enable or disable the whitelist requirement for purchases
+    /// @param whitelistEnabled_ true to require WHITELIST_ROLE for buyers
     function setWhitelistEnabled(bool whitelistEnabled_) external onlyRole(ADMIN_ROLE) {
         whitelistEnabled = whitelistEnabled_;
     }
 
-    // Establecer el mÃ¡ximo de NFTs por usuario
+    /// @notice Set the maximum number of NFTs a single user can purchase
+    /// @param maxPerUser_ Maximum NFTs per user (must be > 0)
     function setMaxPerUser(uint256 maxPerUser_) external onlyRole(ADMIN_ROLE) {
         require(maxPerUser_ > 0, "E5");
         maxPerUser = maxPerUser_;
     }
 
-    // Activar la preventa
+    /// @notice Activate the presale. Can only be called once before presale ends.
     function startPresale() external onlyRole(ADMIN_ROLE) {
         require(!presaleActive, "E6");
         require(!presaleEnded, "E7");
         presaleActive = true;
     }
 
-    // Compra NFT pagando con ETH
+    /// @notice Purchase NFTs with ETH. Requires valid signature, active presale, and oracle price.
+    /// @dev Validates signature, nonce, supply limits, and user limits. Awards referral if applicable.
+    /// @param nftId The ID of the NFT to purchase (must be in allowedNftIds)
+    /// @param quantity Number of NFTs to purchase
+    /// @param nonce Unique nonce for signature replay protection
+    /// @param signature ECDSA signature from the authorized signer
     function purchaseWithETH(
         uint256 nftId,
         uint256 quantity,
@@ -390,7 +362,7 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
         require(msg.sender == tx.origin, "E10");
         require(address(referralContract) != address(0), "E11");
         require(_verifySignature(msg.sender, nonce, signature), "E12");
-        bytes32 hash = keccak256(abi.encodePacked(msg.sender, nonce));
+        bytes32 hash = keccak256(abi.encode(msg.sender, nonce));
         require(!usedHashes[hash], "E13");
         usedHashes[hash] = true;
         require(allowedNftIds[nftId], "E14");
@@ -407,9 +379,6 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
             emit NewBuyer(msg.sender);
         }
 
-    // Schedule payment to project wallet (pull-payment) to avoid forwarding reentrancy
-    pendingWithdrawals[projectWallet] += msg.value;
-    emit PaymentScheduled(projectWallet, msg.value);
         nftContract.safeTransferFrom(address(this), msg.sender, nftId, quantity, "");
 
         address referrer = referralContract.getReferrerOf(msg.sender);
@@ -424,19 +393,13 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
         emit AssetPurchased(msg.sender, nftId, quantity, msg.value);
     }
 
-    /// @notice Permite al `projectWallet` reclamar fondos programados (pull-payment)
-    function claimProjectFunds() external nonReentrant {
-        uint256 amount = pendingWithdrawals[msg.sender];
-        require(amount > 0, "No funds to claim");
-        // Effects
-        pendingWithdrawals[msg.sender] = 0;
-        // Interaction: transfer out
-        (bool ok, ) = payable(msg.sender).call{value: amount}("");
-        require(ok, "Claim transfer failed");
-        emit PaymentClaimed(msg.sender, amount);
-    }
-
     // Compra NFT pagando con BHT
+    /// @notice Purchase NFTs with BHT tokens. Requires valid signature and sufficient BHT allowance.
+    /// @dev Applies BHT discount and burn. Validates supply, user limits, and signature.
+    /// @param nftId The ID of the NFT to purchase
+    /// @param quantity Number of NFTs to purchase
+    /// @param nonce Unique nonce for signature replay protection
+    /// @param signature ECDSA signature from the authorized signer
     function purchaseWithBHT(
         uint256 nftId,
         uint256 quantity,
@@ -449,7 +412,7 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
         require(msg.sender != signerAddress, "E22");
         require(msg.sender != deployer, "E23");
         require(_verifySignature(msg.sender, nonce, signature), "E24");
-        bytes32 hash = keccak256(abi.encodePacked(msg.sender, nonce));
+        bytes32 hash = keccak256(abi.encode(msg.sender, nonce));
         require(!usedHashes[hash], "E25");
         usedHashes[hash] = true;
         require(allowedNftIds[nftId], "E26");
@@ -484,13 +447,16 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
 
         emit AssetPurchased(msg.sender, nftId, quantity, discountedCost);
     }
-    // FunciÃ³n para setear el signer
+    /// @notice Set the authorized signer for purchase signatures. Admin only.
+    /// @param _signer Address of the new signer
     function setSigner(address _signer) external onlyRole(ADMIN_ROLE) {
         require(_signer != address(0), "Signer required");
         signerAddress = _signer;
     }
 
-    // FunciÃ³n para setear el rescue contract
+    /// @notice Set the rescue contract for emergency recovery operations. Admin only.
+    /// @dev Validates that the contract implements IBashoodRescue via ERC165.
+    /// @param _rescue Address of the rescue contract
     function setRescueContract(address _rescue) external onlyRole(ADMIN_ROLE) {
         require(_rescue != address(0), "Rescue required");
         // Ensure the target contract implements the IBashoodRescue interface
@@ -501,7 +467,10 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
         rescueContract = _rescue;
     }
 
-    // Funciones pÃºblicas de rescate para compatibilidad con los tests
+    /// @notice Rescue unsold NFTs from the presale contract. Admin only.
+    /// @param nftId ID of the NFT to rescue
+    /// @param to Destination address
+    /// @param amount Number of NFTs to rescue
     function rescueUnsoldNFTs(uint256 nftId, address to, uint256 amount) external onlyRole(ADMIN_ROLE) nonReentrant {
         require(rescueContract != address(0), "Rescue required");
         require(to != address(0), "Zero recipient");
@@ -514,6 +483,10 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
         }
     }
 
+    /// @notice Rescue ERC20 tokens accidentally sent to the contract. Admin only.
+    /// @param tokenAddress Address of the ERC20 token to rescue
+    /// @param to Destination address
+    /// @param amount Amount of tokens to rescue
     function rescueERC20(address tokenAddress, address to, uint256 amount) external onlyRole(ADMIN_ROLE) nonReentrant {
         require(rescueContract != address(0), "Rescue required");
         require(tokenAddress != address(0), "Zero token");
@@ -527,6 +500,7 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
         }
     }
 
+    /// @notice Emergency withdrawal of ETH to the project wallet. Emergency role only.
     function emergencyWithdrawETH() external onlyRole(EMERGENCY_ROLE) nonReentrant {
         require(rescueContract != address(0), "Rescue required");
         require(projectWallet != address(0), "Zero project wallet");
@@ -539,19 +513,18 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
         }
     }
 
+    /// @notice Calculate BHT cost breakdown for a given NFT quantity
+    /// @dev Applies BHT discount percentage, then splits into burn + operations amounts.
+    ///      Validates caps (discount <= 20%, burn <= 15%) and oracle freshness.
+    /// @param quantity Number of NFTs being purchased
+    /// @return discountedCost Total BHT after discount
+    /// @return burnAmount Portion to burn (deflationary)
+    /// @return opsAmount Portion sent to operations wallet
     function _calculateBhtAmounts(uint256 quantity) internal view returns (uint256 discountedCost, uint256 burnAmount, uint256 opsAmount) {
         require(bhtDiscountBps <= 2000, "Discount cap");
         require(burnBps <= 1500, "Burn cap");
         require(operationsWallet != address(0), "Ops wallet req");
-        require(maxPriceStaleness > 0, "Staleness req");
-        require(address(priceFeed) != address(0), "PriceFeed req");
-
-        (uint80 roundId, int256 answer, , uint256 updatedAt, uint80 answeredInRound) = priceFeed.latestRoundData();
-        require(answer > 0, "Invalid price");
-        require(updatedAt > 0, "Price too stale");
-        require(block.timestamp - updatedAt <= maxPriceStaleness, "Price too stale");
-        require(answeredInRound >= roundId, "Incomplete round");
-
+        _getOracleData(); // Valida freshness del oracle — el precio en BHT es fijo (nftPriceBHT)
         uint256 baseCost = Math.mulDiv(nftPriceBHT, quantity, 1);
         // Usar constante MAX_BPS para cálculos optimizados
         discountedCost = Math.mulDiv(baseCost, (_MAX_BPS - bhtDiscountBps), _MAX_BPS);
@@ -559,30 +532,43 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
         opsAmount = discountedCost - burnAmount;
     }
 
+    /// @notice Execute BHT burn and operations transfer for a purchase
+    /// @dev Attempts burnFrom first; falls back to transfer-to-dead-address if burn fails.
+    ///      Both transfers require prior ERC20 approval from user.
+    /// @param user The buyer's address (must have approved BHT spending)
+    /// @param burnAmount Amount of BHT to burn
+    /// @param opsAmount Amount of BHT to send to operations wallet
     function _transferAndBurnBHT(address user, uint256 burnAmount, uint256 opsAmount) internal {
         if (burnAmount > 0) {
             try IBashoodToken(address(bashoodToken)).burnFrom(user, burnAmount) {
-                emit Burned(user, burnAmount);
+                // Burn successful
             } catch {
-                bool burnOk = bashoodToken.transferFrom(user, 0x000000000000000000000000000000000000dEaD, burnAmount);
-                require(burnOk, "Burn transfer failed");
-                emit Burned(user, burnAmount);
+                bashoodToken.safeTransferFrom(user, 0x000000000000000000000000000000000000dEaD, burnAmount);
             }
         }
         if (opsAmount > 0) {
-            bool opsOk = bashoodToken.transferFrom(user, operationsWallet, opsAmount);
-            require(opsOk, "Ops transfer failed");
+            bashoodToken.safeTransferFrom(user, operationsWallet, opsAmount);
         }
     }
 
-    // Internal helper to check if an address is a contract (avoids using Address library directly)
+    /// @notice Check if an address is a smart contract
+    /// @dev Uses extcodesize assembly opcode. Returns false for EOAs and contracts
+    ///      during their constructor (size == 0 during construction).
+    /// @param account The address to check
+    /// @return True if the address has deployed bytecode
     function _isContract(address account) internal view returns (bool) {
         uint256 size;
         assembly { size := extcodesize(account) }
         return size > 0;
     }
 
-    // Verificar firma del comprador
+    /// @notice Verify a buyer's signature against the authorized signer
+    /// @dev Reconstructs EIP-191 signed message hash and recovers signer via ECDSA.
+    ///      Prevents unauthorized purchases by validating off-chain approval.
+    /// @param user The buyer's address
+    /// @param nonce A unique nonce to prevent replay attacks
+    /// @param signature The ECDSA signature bytes
+    /// @return True if the recovered signer matches signerAddress
     function _verifySignature(
         address user,
         uint256 nonce,
@@ -595,13 +581,13 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
     return ECDSA.recover(ethSignedMessageHash, signature) == signerAddress;
     }
 
-    // Finalizar la preventa (sin emitir evento)
+    /// @notice Deactivate the presale without emitting an event. Admin only.
     function endPresale() external onlyRole(ADMIN_ROLE) {
         presaleActive = false;
         presaleEnded = true;
     }
 
-    // Finalizar la preventa y emitir evento
+    /// @notice Finalize the presale and emit PresaleFinalized event. Admin only.
     function finalizePresale() external onlyRole(ADMIN_ROLE) {
         presaleActive = false;
         presaleEnded = true;
@@ -611,13 +597,25 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
     // Referencia al contrato de rescate
     // address immutable rescueContract; // Eliminado para compatibilidad con tests
 
-    /// @notice Asigna el contrato de rescate (solo en el constructor)
-    // La direcciÃ³n debe ser vÃ¡lida y solo puede asignarse una vez
+    /// @notice Initialize the presale contract with all required parameters
+    /// @dev Validates all addresses are non-zero and contracts where expected.
+    ///      Grants ADMIN_ROLE and EMERGENCY_ROLE to deployer and project wallet.
+    /// @param _bashoodToken Address of the BHT ERC20 token contract
+    /// @param _nftContract Address of the ERC1155 NFT contract
+    /// @param _referralContract Address of the BashoodReferral contract
+    /// @param _projectWallet Payable address for project fund collection
+    /// @param _operationsWallet Address of the operations wallet for BHT payment routing
+    /// @param _nftPriceETH Price per NFT in ETH (wei)
+    /// @param _nftPriceBHT Price per NFT in BHT tokens (18 decimals)
+    /// @param _presaleStart Unix timestamp for presale start
+    /// @param _presaleEnd Unix timestamp for presale end
+    /// @param _maxNFTSupply Maximum number of NFTs available in presale
     constructor(
         address _bashoodToken,
         address _nftContract,
         address _referralContract,
         address payable _projectWallet,
+        address _operationsWallet,
         uint256 _nftPriceETH,
         uint256 _nftPriceBHT,
         uint256 _presaleStart,
@@ -631,6 +629,7 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
         require(_referralContract != address(0), "Referral contract required");
     require(_isContract(_referralContract), "Referral must be contract");
         require(_projectWallet != address(0), "Project wallet required");
+        require(_operationsWallet != address(0), "Invalid operations wallet");
     _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
     _grantRole(ADMIN_ROLE, msg.sender);
     _grantRole(EMERGENCY_ROLE, msg.sender);
@@ -657,55 +656,11 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
         whitelistEnabled = false;
         bhtDiscountBps = 0;
         burnBps = 0;
-        operationsWallet = address(0);
+        operationsWallet = _operationsWallet;
         maxPriceStaleness = 0;
     }
 
-    // === DELEGATE RESCUE FUNCTIONS - REACTIVATED FOR TEST COVERAGE ===
-    /// @notice Delegar rescate de NFTs no vendidos
-    /// @dev Protegido con nonReentrant y validaciÃ³n estricta de destinatarios
-    function delegateRescueUnsoldNfts(uint256 nftId, address to, uint256 amount) external onlyRole(ADMIN_ROLE) nonReentrant {
-        require(to != address(0), "E46");
-        require(rescueContract != address(0), "E45");
-        try IBashoodRescue(rescueContract).rescueUnsoldNFTs(address(nftContract), nftId, to, amount) {
-            // success
-        } catch Error(string memory reason) {
-            revert(string(abi.encodePacked("Delegate rescue NFT failed: ", reason)));
-        } catch {
-            revert("Delegate rescue NFT failed");
-        }
-    }
-
-    /// @notice Delegar rescate de tokens ERC20
-    /// @dev Protegido con nonReentrant y validaciÃ³n estricta de destinatarios
-    function delegateRescueErc20(address tokenAddress, address to, uint256 amount) external onlyRole(ADMIN_ROLE) nonReentrant {
-        require(tokenAddress != address(0), "E47");
-        require(to != address(0), "E48");
-        require(rescueContract != address(0), "E45");
-        try IBashoodRescue(rescueContract).rescueERC20(tokenAddress, to, amount) {
-            // success
-        } catch Error(string memory reason) {
-            revert(string(abi.encodePacked("Delegate rescue ERC20 failed: ", reason)));
-        } catch {
-            revert("Delegate rescue ERC20 failed");
-        }
-    }
-
-    /// @notice Delegar retiro de ETH en emergencia
-    /// @dev Protegido con nonReentrant y validaciÃ³n estricta de destinatarios
-    function delegateEmergencyWithdrawEth() external onlyRole(EMERGENCY_ROLE) nonReentrant {
-        require(rescueContract != address(0), "E45");
-    try IBashoodRescue(rescueContract).emergencyWithdrawETH() {
-            // success
-        } catch Error(string memory reason) {
-            revert(string(abi.encodePacked("Delegate rescue ETH failed: ", reason)));
-        } catch {
-            revert("Delegate rescue ETH failed");
-        }
-    }
-    // === END DELEGATE RESCUE ===
-
-    // IERC1155Receiver implementation
+    /// @notice IERC1155Receiver hook for single token transfers
     function onERC1155Received(
         address,
         address,
@@ -716,6 +671,7 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
         return this.onERC1155Received.selector;
     }
 
+    /// @notice IERC1155Receiver hook for batch token transfers
     function onERC1155BatchReceived(
         address,
         address,
@@ -726,6 +682,7 @@ contract BashoodPresaleFinal is ReentrancyGuard, AccessControl, IERC1155Receiver
         return this.onERC1155BatchReceived.selector;
     }
 
+    /// @notice ERC165 interface support (AccessControl + IERC1155Receiver)
     function supportsInterface(bytes4 interfaceId) public view virtual override(AccessControl, IERC165) returns (bool) {
         return interfaceId == type(IERC1155Receiver).interfaceId || super.supportsInterface(interfaceId);
     }

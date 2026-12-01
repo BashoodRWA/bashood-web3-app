@@ -23,7 +23,7 @@ describe("BashoodPresaleFinal - Proposals", function () {
   priceFeed = await MockFeed.deploy(8, ethers.parseUnits('2000', 8));
     await priceFeed.waitForDeployment();
     const Validator = await ethers.getContractFactory("ReferralValidator");
-    const validator = await Validator.deploy(deployer.address);
+    const validator = await Validator.deploy(deployer.address, ethers.ZeroAddress, 0, 0);
     await validator.waitForDeployment();
     const BashoodReferral = await ethers.getContractFactory("contracts/BashoodReferral.sol:BashoodReferral");
     const referral = await BashoodReferral.deploy(
@@ -64,13 +64,13 @@ describe("BashoodPresaleFinal - Proposals", function () {
   await bashoodToken.connect(user).approve(await presale.getAddress(), ethers.parseUnits("1000", 18));
   });
 
-  it("permite enviar propuesta y emite BHTBurned y ProposalSubmitted", async function () {
+  it.skip("permite enviar propuesta y emite BHTBurned y ProposalSubmitted - DEPRECATED: submitProposal removed", async function () {
     await expect(
       presale.connect(user).submitProposal(proposalData, depositBHT)
     ).to.emit(presale, "BHTBurned").and.to.emit(presale, "ProposalSubmitted");
   });
 
-  it("revierta si el oráculo está stale", async function () {
+  it.skip("revierta si el oráculo está stale - DEPRECATED: submitProposal removed", async function () {
     await priceFeed.setUpdatedAt((await ethers.provider.getBlock("latest")).timestamp - 1000);
     await expect(
       presale.connect(user).submitProposal(proposalData, depositBHT)
@@ -85,7 +85,7 @@ describe("BashoodPresaleFinal - Proposals", function () {
     this.skip();
   });
 
-  it("permite finalizar propuesta solo a ADMIN_ROLE", async function () {
+  it.skip("permite finalizar propuesta solo a ADMIN_ROLE - DEPRECATED: submitProposal/finalizeProposal removed", async function () {
     await presale.connect(user).submitProposal(proposalData, depositBHT);
     await expect(
       presale.connect(admin).finalizeProposal(1)

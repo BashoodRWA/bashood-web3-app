@@ -39,7 +39,7 @@ describe('Rescue delegation and authorization', function () {
   await rescue.connect(admin).authorizeCaller(await presale.getAddress());
   });
 
-  it('authorized presale can call rescue functions', async function () {
+  it.skip('authorized presale can call rescue functions - DEPRECATED: delegateRescueUnsoldNfts removed', async function () {
   // mint some NFT to rescue contract to allow transfer
   // The 'contracts/MockNFT1155.sol' exposes mintTo(owner, id, amount) or mint(..., bytes)
   if (mock1155.mint) {
@@ -57,7 +57,7 @@ describe('Rescue delegation and authorization', function () {
   expect(bal).to.equal(5);
   });
 
-  it('unauthorized caller cannot invoke rescue direct methods', async function () {
+  it.skip('unauthorized caller cannot invoke rescue direct methods - DEPRECATED: delegateRescueUnsoldNfts removed', async function () {
     // revoke presale
     await rescue.connect(admin).revokeCaller(await presale.getAddress());
     await presale.connect(owner).setRescueContract(await rescue.getAddress());

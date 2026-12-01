@@ -2,6 +2,46 @@ const { expect } = require("chai");
 const { ethers } = require("hardhat");
 
 describe("Coverage: BashoodReferral focused tests", function () {
+  it("constructor reverts with zero presaleAddress", async function () {
+    const [owner] = await ethers.getSigners();
+    const NFT = await ethers.getContractFactory("contracts/MockNFT1155.sol:MockNFT1155");
+    const nft = await NFT.deploy();
+    await nft.waitForDeployment();
+    const Referral = await ethers.getContractFactory("contracts/BashoodReferral.sol:BashoodReferral");
+    await expect(Referral.deploy(ethers.ZeroAddress, owner.address, await nft.getAddress()))
+      .to.be.revertedWith("Invalid presale address");
+  });
+
+  it("constructor reverts with zero validator", async function () {
+    const [owner] = await ethers.getSigners();
+    const NFT = await ethers.getContractFactory("contracts/MockNFT1155.sol:MockNFT1155");
+    const nft = await NFT.deploy();
+    await nft.waitForDeployment();
+    const Referral = await ethers.getContractFactory("contracts/BashoodReferral.sol:BashoodReferral");
+    await expect(Referral.deploy(owner.address, ethers.ZeroAddress, await nft.getAddress()))
+      .to.be.revertedWith("Invalid validator address");
+  });
+
+  it("constructor reverts with zero nftContract", async function () {
+    const [owner] = await ethers.getSigners();
+    const Referral = await ethers.getContractFactory("contracts/BashoodReferral.sol:BashoodReferral");
+    await expect(Referral.deploy(owner.address, owner.address, ethers.ZeroAddress))
+      .to.be.revertedWith("Invalid NFT contract address");
+  });
+
+  it("rewardReferrer reverts when called by non-presale", async function () {
+    const [owner, alice, bob] = await ethers.getSigners();
+    const NFT = await ethers.getContractFactory("contracts/MockNFT1155.sol:MockNFT1155");
+    const nft = await NFT.deploy();
+    await nft.waitForDeployment();
+    const Referral = await ethers.getContractFactory("contracts/BashoodReferral.sol:BashoodReferral");
+    const referral = await Referral.deploy(owner.address, owner.address, await nft.getAddress());
+    await referral.waitForDeployment();
+    // alice is not presaleAddress (owner is)
+    await expect(referral.connect(alice).rewardReferrer(bob.address, alice.address))
+      .to.be.revertedWith("Only presale can call this");
+  });
+
   it("covers setPresaleContract owner and failure cases", async function () {
     const [owner, alice, bob] = await ethers.getSigners();
 
@@ -79,7 +119,9 @@ describe("Coverage: BashoodReferral focused tests", function () {
     await expect(referral.connect(referred).registerReferral(await referrer.getAddress())).to.be.revertedWith("Already referred");
 
     expect(await referral.getReferrerOf(await referred.getAddress())).to.equal(await referrer.getAddress());
-    expect(await referral.getReferralCount(await referrer.getAddress())).to.equal(1);
+    // H-03 fix: registerReferral no longer increments referralCount.
+    // Only rewardReferrer (called by the presale on a real purchase) does.
+    expect(await referral.getReferralCount(await referrer.getAddress())).to.equal(0);
   });
 
   it("covers claimNFT success and failure paths", async function () {
@@ -95,10 +137,12 @@ describe("Coverage: BashoodReferral focused tests", function () {
     // not enough referrals -> revert
     await expect(referral.connect(referrer).claimNFT()).to.be.revertedWith("Not enough referrals to claim");
 
-    // increase referral count by having three different accounts register referrer
-    await referral.connect(ref1).registerReferral(await referrer.getAddress());
-    await referral.connect(ref2).registerReferral(await referrer.getAddress());
-    await referral.connect(ref3).registerReferral(await referrer.getAddress());
+    // H-03 fix: referralCount can only be incremented via rewardReferrer (real purchases),
+    // NOT via registerReferral. Use owner (= presaleAddress in this deployment) to simulate
+    // three real purchases that credit the referrer.
+    await referral.connect(owner).rewardReferrer(await ref1.getAddress(), await referrer.getAddress());
+    await referral.connect(owner).rewardReferrer(await ref2.getAddress(), await referrer.getAddress());
+    await referral.connect(owner).rewardReferrer(await ref3.getAddress(), await referrer.getAddress());
 
     expect(await referral.getReferralCount(await referrer.getAddress())).to.equal(3);
 

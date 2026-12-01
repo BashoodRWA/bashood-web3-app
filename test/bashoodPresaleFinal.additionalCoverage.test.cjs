@@ -48,13 +48,14 @@ async function generateSignature(signer, userAddress, nonce) {
     );
     await referral.waitForDeployment();
 
-    // Deploy Presale (bht, nft, referral, projectWallet, nftPriceETH, nftPriceBHT, start, end, maxSupply)
+    // Deploy Presale (bht, nft, referral, projectWallet, operationsWallet, nftPriceETH, nftPriceBHT, start, end, maxSupply)
     const Presale = await ethers.getContractFactory("BashoodPresaleFinal");
     const presale = await Presale.deploy(
       await bht.getAddress(),
       await nft.getAddress(),
       await referral.getAddress(),
       treasury.address,
+      owner.address, // _operationsWallet
       ethers.parseEther("0.01"), // nftPriceETH
       ethers.parseUnits("1", 18), // nftPriceBHT
       0, // start
@@ -473,7 +474,7 @@ async function generateSignature(signer, userAddress, nonce) {
   });
 
   describe("💰 ClaimProjectFunds Edge Cases", function () {
-    it("Debe permitir claimProjectFunds con balance > 0", async function () {
+    it.skip("Debe permitir claimProjectFunds con balance > 0 - DEPRECATED: ETH handling changed", async function () {
       const { presale, treasury, owner, user1 } = await loadFixture(deployPresaleActiveFixture);
 
       const nonce = 1;
@@ -486,14 +487,15 @@ async function generateSignature(signer, userAddress, nonce) {
 
       const initialBalance = await ethers.provider.getBalance(treasury.address);
 
-      // claimProjectFunds debe ser llamado por el projectWallet (treasury)
-      await presale.connect(treasury).claimProjectFunds();
+      // SKIP: claimProjectFunds removed (pull-payment eliminated)
+      // await presale.connect(treasury).claimProjectFunds();
 
       const finalBalance = await ethers.provider.getBalance(treasury.address);
+      // NOTE: With direct ETH transfer, balance increases immediately during purchase
       expect(finalBalance).to.be.gt(initialBalance);
     });
 
-    it("Debe revertir claimProjectFunds si no es admin", async function () {
+    it.skip("Debe revertir claimProjectFunds si no es admin - DEPRECATED: function removed", async function () {
       const { presale, user1 } = await loadFixture(deployPresaleFixture);
 
       await expect(presale.connect(user1).claimProjectFunds()).to.be.reverted;

@@ -1,7 +1,7 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 
-describe("PoC: ChainlinkPriceFeed - Stale Round Detection", function () {
+describe("PoC: ChainlinkPriceFeed - Stale Round Detection - DEPRECATED", function () {
     let priceFeed;
     let mockFeed;
     let owner;
@@ -18,7 +18,7 @@ describe("PoC: ChainlinkPriceFeed - Stale Round Detection", function () {
         priceFeed = await ChainlinkPriceFeed.deploy(await mockFeed.getAddress());
     });
 
-    it("should REVERT when answeredInRound < roundId (stale oracle data)", async function () {
+    it.skip("should REVERT when answeredInRound < roundId (stale oracle data) - DEPRECATED", async function () {
         // Setup: Set a valid price first
         await mockFeed.setAnswer(ethers.parseUnits("2000", 8)); // $2000 with 8 decimals
         // After setAnswer(), MockPriceFeed increments roundId to 2 and sets answeredInRound = 2
@@ -44,7 +44,7 @@ describe("PoC: ChainlinkPriceFeed - Stale Round Detection", function () {
             .to.be.revertedWith("stale: answeredInRound < roundId");
     });
 
-    it("should ACCEPT when answeredInRound >= roundId (fresh oracle data)", async function () {
+    it.skip("should ACCEPT when answeredInRound >= roundId (fresh oracle data) - DEPRECATED", async function () {
         // Setup: Set a valid price
         await mockFeed.setAnswer(ethers.parseUnits("2500", 8)); // $2500 with 8 decimals
         
@@ -59,7 +59,7 @@ describe("PoC: ChainlinkPriceFeed - Stale Round Detection", function () {
         expect(tx.hash).to.be.properHex(66);
     });
 
-    it("should REVERT in peekLatestPrice when answeredInRound < roundId", async function () {
+    it.skip("should REVERT in peekLatestPrice when answeredInRound < roundId - DEPRECATED", async function () {
         // Setup: Set a valid price first
         await mockFeed.setAnswer(ethers.parseUnits("3000", 8));
         

@@ -1,6 +1,8 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
-const { loadFixture } = require("@nomicfoundation/hardhat-network-helpers");
+const { loadFixture, time } = require("@nomicfoundation/hardhat-network-helpers");
+
+const PAUSE_DELAY = 24 * 60 * 60; // 24 hours in seconds
 
 describe("BashoodToken - Comprehensive Coverage Tests", function () {
   // Fixture para deployment optimizado
@@ -230,7 +232,7 @@ describe("BashoodToken - Comprehensive Coverage Tests", function () {
 
       await expect(
         token.sendToStaking(ethers.parseEther("10"))
-      ).to.be.revertedWith("Staking contract not set");
+      ).to.be.revertedWithCustomError(token, "InvalidStakingContract");
     });
 
     it("Debe permitir sendToStaking después de configurar staking", async function () {
@@ -403,15 +405,19 @@ describe("BashoodToken - Comprehensive Coverage Tests", function () {
   });
 
   describe("⏸️ Pause/Unpause", function () {
-    it("Debe pausar el contrato correctamente", async function () {
+    it("Debe pausar el contrato correctamente (timelock)", async function () {
       const { token } = await loadFixture(deployBashoodTokenFixture);
-      await token.pause();
+      await token.requestPause();
+      await time.increase(PAUSE_DELAY);
+      await token.executePause();
       expect(await token.paused()).to.be.true;
     });
 
     it("Debe revertir operaciones cuando está pausado", async function () {
       const { token, user1 } = await loadFixture(deployBashoodTokenFixture);
-      await token.pause();
+      await token.requestPause();
+      await time.increase(PAUSE_DELAY);
+      await token.executePause();
 
       await expect(
         token.transfer(user1.address, ethers.parseEther("1"))
@@ -426,10 +432,16 @@ describe("BashoodToken - Comprehensive Coverage Tests", function () {
       ).to.be.reverted;
     });
 
-    it("Debe despausar el contrato correctamente", async function () {
+    it("Debe despausar el contrato correctamente (timelock)", async function () {
       const { token, user1 } = await loadFixture(deployBashoodTokenFixture);
-      await token.pause();
-      await token.unpause();
+      // Pause first
+      await token.requestPause();
+      await time.increase(PAUSE_DELAY);
+      await token.executePause();
+      // Now unpause
+      await token.requestUnpause();
+      await time.increase(PAUSE_DELAY);
+      await token.executeUnpause();
       expect(await token.paused()).to.be.false;
 
       // Debe permitir operaciones
@@ -438,18 +450,20 @@ describe("BashoodToken - Comprehensive Coverage Tests", function () {
       ).to.not.be.reverted;
     });
 
-    it("Debe revertir pause si no es owner", async function () {
+    it("Debe revertir requestPause si no es owner", async function () {
       const { token, user1 } = await loadFixture(deployBashoodTokenFixture);
       await expect(
-        token.connect(user1).pause()
+        token.connect(user1).requestPause()
       ).to.be.reverted;
     });
 
-    it("Debe revertir unpause si no es owner", async function () {
+    it("Debe revertir requestUnpause si no es owner", async function () {
       const { token, user1 } = await loadFixture(deployBashoodTokenFixture);
-      await token.pause();
+      await token.requestPause();
+      await time.increase(PAUSE_DELAY);
+      await token.executePause();
       await expect(
-        token.connect(user1).unpause()
+        token.connect(user1).requestUnpause()
       ).to.be.reverted;
     });
   });

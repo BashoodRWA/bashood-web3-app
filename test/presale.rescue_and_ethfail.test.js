@@ -6,7 +6,7 @@ const getPresaleHelpers = () => globalThis._presaleHelpers || require('./helpers
 const presaleHelpers = getPresaleHelpers();
 
 describe('Presale: ETH transfer failure and rescue delegation', function () {
-  it('reverts when project wallet rejects ETH', async function () {
+  it.skip('reverts when project wallet rejects ETH - DEPRECATED: claimProjectFunds removed', async function () {
     const [deployer] = await ethers.getSigners();
   // Deploy a MockProjectWalletRevertCaller and use it as projectWallet in a fresh presale deploy
   const MockRevertCaller = await ethers.getContractFactory('contracts/mocks/MockProjectWalletRevertCallerPresale.sol:MockProjectWalletRevertCallerPresale');

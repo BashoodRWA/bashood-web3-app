@@ -6,15 +6,48 @@ import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 /**
  * @title IBashoodRWA
  * @author Bashood Protocol
- * @notice Standard interface for Real World Asset tokenization on Base L2
- * @dev This is the BASHOOD-RWA-1 standard for industrial assets
- * 
- * Based on research of 5 leading construction robotics companies:
- * - EVOCONS (Spain): Gantry systems, load-based depreciation
- * - ICON (USA): Lavacrete extrusion, API integration
- * - Apis Cor (USA/UAE): Mobile robots, GPS tracking, micro-leasing
- * - CyBe Construction (Netherlands): Fast-cure mortar, performance bonuses
- * - Mighty Buildings (USA): UV-cure panels, ESG tracking
+ * @notice BASHOOD-RWA-1: Interfaz estándar para activos industriales reales tokenizados en Base L2.
+ *
+ * ════════════════════════════════════════════════════════════════════
+ * DEFINICIÓN OFICIAL DEL TOKEN (v1.0) — Marco regulatorio: UE / MiCA
+ * ════════════════════════════════════════════════════════════════════
+ *
+ * Cada token BASHOOD-RWA-1 es un REGISTRO DIGITAL ESTRUCTURADO de un activo
+ * industrial físico individual. El token:
+ *
+ * SÍ REPRESENTA
+ * ─────────────
+ * · Un registro inmutable de los datos de identificación, especificaciones técnicas
+ *   y precio de compra del activo en el momento del mint.
+ * · Un registro mutable del valor de mercado tasado (currentValue), actualizado
+ *   exclusivamente por OracleValuationModule con fuentes Chainlink verificables.
+ * · Un identificador único, no fungible y transferible del registro on-chain.
+ *   La transferencia del token es transferencia del REGISTRO, no del activo físico.
+ *
+ * NO REPRESENTA
+ * ─────────────
+ * · Título de propiedad ni derecho real sobre el activo físico.
+ * · Derecho contractual, crédito, participación económica ni rendimiento distribuible.
+ * · No dise\u00f1ado como instrumento financiero ni como criptoactivo con derechos
+ *   financieros en el sentido de MiCA (Reglamento UE 2023/1114) o MiFID II
+ *   (Directiva 2014/65/UE), sin que esto constituya una autocalificaci\u00f3n
+ *   jur\u00eddica absoluta. La clasificaci\u00f3n regulatoria de cada emisi\u00f3n es
+ *   responsabilidad del emisor y depende del marco jur\u00eddico aplicable.
+ * · Garantía de ningún vínculo jurídico entre el token y el activo off-chain.
+ *   Cualquier vínculo contractual es responsabilidad exclusiva del emisor del token.
+ *
+ * NOTA SOBRE ESTRATEGIAS DE TOKENIZACIÓN
+ * ────────────────────────────────────
+ * El protocolo incluye campos de configuración (TokenizationConfig) para
+ * estrategias como micro-leasing, revenue-share o fractional. Estos campos
+ * son METADATOS DESCRIPTIVOS del modelo operativo del activo. Su uso para
+ * instrumentar derechos económicos reales requiere un marco legal off-chain
+ * adicional definido por el emisor y sujeto a la regulación aplicable.
+ *
+ * @dev BASHOOD-RWA-1 extiende ERC-721 con metadatos industriales estructurados.
+ *      Diseñado a partir de investigación de 5 empresas de robótica de construcción:
+ *      EVOCONS (ES), ICON (US), Apis Cor (US/UAE), CyBe (NL), Mighty Buildings (US).
+ *      Desplegado en Base L2 (Chain ID: 8453).
  */
 interface IBashoodRWA is IERC721 {
     
@@ -50,13 +83,35 @@ interface IBashoodRWA is IERC721 {
         DECOMMISSIONED     // End of life
     }
     
-    /// @notice Tokenization strategies
+    /**
+     * @notice Tokenization strategies — clasificación descriptiva del modelo operativo del activo.
+     *
+     * @dev IMPORTANTE: Estos valores son METADATOS DESCRIPTIVOS almacenados en `TokenizationConfig`.
+     *      No instrumentan ningún derecho económico on-chain por sí mismos.
+     *      Su uso para crear derechos económicos reales (reparto de ingresos, arrendamiento,
+     *      bonus de performance) requiere un marco legal off-chain adicional definido y
+     *      ejecutado por el emisor, sujeto a la regulación aplicable (MiCA, MiFID II, etc.).
+     *
+     *      Estado on-chain de cada estrategia:
+     *      - FULL_OWNERSHIP    → Modelo estándar ERC-721. Sin lógica adicional on-chain.
+     *      - FRACTIONAL        → Los campos `isFractional` y `totalShares` registran la config
+     *                            descriptiva. Sin contrato de distribución de shares implementado.
+     *      - MICRO_LEASING     → El campo `dailyLeaseRate` registra la tarifa descriptiva.
+     *                            `leaseAsset()` fue eliminado por optimización de tamaño.
+     *                            La ejecución del leasing se gestiona off-chain.
+     *      - PERFORMANCE_BOND  → El campo `performanceBonusPct` registra el % descriptivo.
+     *                            `triggerPerformanceBonus()` fue eliminado por optimización.
+     *                            El pago del bonus se gestiona off-chain.
+     *      - REVENUE_SHARE     → El campo `revenueSharePct` registra el % descriptivo.
+     *                            No existe distribuidor de ingresos on-chain en esta versión.
+     *                            La distribución se gestiona off-chain por el emisor.
+     */
     enum TokenizationStrategy {
-        FULL_OWNERSHIP,    // Traditional NFT ownership
-        FRACTIONAL,        // Multiple owners via shares
-        MICRO_LEASING,     // Daily/weekly rentals (Apis Cor)
-        PERFORMANCE_BOND,  // Bonuses for efficiency (CyBe)
-        REVENUE_SHARE      // Income-based returns
+        FULL_OWNERSHIP,    // Registro estándar. Sin lógica económica adicional on-chain.
+        FRACTIONAL,        // Metadato: config de fraccionamiento. Sin distribuidor de shares on-chain.
+        MICRO_LEASING,     // Metadato: tarifa diaria. Ejecución del leasing off-chain.
+        PERFORMANCE_BOND,  // Metadato: % de bonus. Pago del bonus off-chain.
+        REVENUE_SHARE      // Metadato: % de reparto. Distribución de ingresos off-chain.
     }
     
     // ==================== STRUCTS ====================
@@ -84,6 +139,7 @@ interface IBashoodRWA is IERC721 {
         uint16 setupTimeMinutes;     // Apis Cor: <60
         bool autoLubrication;        // EVOCONS feature
         bool gpsTracking;            // Apis Cor feature
+        uint256 cubicMetersPerDay;   // Added field for production capacity
     }
     
     /// @notice Financial data with real-world depreciation
@@ -209,15 +265,19 @@ interface IBashoodRWA is IERC721 {
         uint32 timestamp
     );
     
-    /// @notice Emitted when certification is added or expires
+    /// @notice Emitted when certification is added or expires.
+    /// @dev No emitido por el Core. Reservado para uso del CertificationModule (M4-F3).
+    ///      El módulo emite sus propios eventos CertificationAdded / CertificationRevoked.
     event CertificationUpdated(
         uint256 indexed tokenId,
         string certificationType,
         bool isActive,
         uint32 expiryDate
     );
-    
-    /// @notice Emitted when insurance is updated
+
+    /// @notice Emitted when insurance data is updated.
+    /// @dev No emitido por el Core. Reservado para uso del InsuranceModule (M4-F3).
+    ///      El módulo emite sus propios eventos PolicyRegistered / PolicyRevoked.
     event InsuranceUpdated(
         uint256 indexed tokenId,
         string provider,
@@ -325,17 +385,19 @@ interface IBashoodRWA is IERC721 {
     /// @param certificationType Type of certification
     /// @param expiryDate Expiry date (unix timestamp)
     /// @param documentHash IPFS hash of certificate document
-    function updateCertification(
-        uint256 tokenId,
-        string calldata certificationType,
-        uint32 expiryDate,
-        string calldata documentHash
-    ) external;
+    // REMOVED FOR SIZE OPTIMIZATION - Moved to off-chain validation
+    // function updateCertification(
+    //     uint256 tokenId,
+    //     string calldata certificationType,
+    //     uint32 expiryDate,
+    //     string calldata documentHash
+    // ) external;
     
     /// @notice Check if asset is compliant with all required certifications
     /// @param tokenId Token ID
     /// @return isCompliant True if all required certs are valid
-    function isCompliant(uint256 tokenId) external view returns (bool isCompliant);
+    // REMOVED FOR SIZE OPTIMIZATION - Moved to off-chain validation
+    // function isCompliant(uint256 tokenId) external view returns (bool isCompliant);
     
     // ==================== TELEMETRY FUNCTIONS ====================
     
@@ -365,17 +427,19 @@ interface IBashoodRWA is IERC721 {
     /// @param tokenId Token ID
     /// @param duration Number of days to lease
     /// @return leaseId Lease identifier
-    function leaseAsset(uint256 tokenId, uint32 duration) external payable returns (uint256 leaseId);
+    // REMOVED FOR SIZE OPTIMIZATION - Tokenization strategy simplified
+    // function leaseAsset(uint256 tokenId, uint32 duration) external payable returns (uint256 leaseId);
     
     /// @notice Trigger performance bonus (for PERFORMANCE_BOND strategy)
     /// @param tokenId Token ID
     /// @param achieved Actual performance achieved
     /// @param baseline Expected baseline performance
-    function triggerPerformanceBonus(
-        uint256 tokenId,
-        uint256 achieved,
-        uint256 baseline
-    ) external;
+    // REMOVED FOR SIZE OPTIMIZATION - Tokenization strategy simplified
+    // function triggerPerformanceBonus(
+    //     uint256 tokenId,
+    //     uint256 achieved,
+    //     uint256 baseline
+    // ) external;
     
     // ==================== INSURANCE FUNCTIONS ====================
     
@@ -385,13 +449,14 @@ interface IBashoodRWA is IERC721 {
     /// @param coverageAmount Coverage amount
     /// @param annualPremium Annual premium
     /// @param expiryDate Policy expiry date
-    function updateInsurance(
-        uint256 tokenId,
-        string calldata provider,
-        uint256 coverageAmount,
-        uint256 annualPremium,
-        uint32 expiryDate
-    ) external;
+    // REMOVED FOR SIZE OPTIMIZATION - Moved to off-chain tracking
+    // function updateInsurance(
+    //     uint256 tokenId,
+    //     string calldata provider,
+    //     uint256 coverageAmount,
+    //     uint256 annualPremium,
+    //     uint32 expiryDate
+    // ) external;
     
     // ==================== VIEW FUNCTIONS ====================
     
@@ -417,11 +482,23 @@ interface IBashoodRWA is IERC721 {
     
     /// @notice Get estimated residual value (salvage value at end of life)
     /// @param tokenId Token ID
-    /// @return residualValue Estimated value in USD (scaled 1e18)
     function getResidualValue(uint256 tokenId) external view returns (uint256 residualValue);
-    
+
     /// @notice Get remaining useful life percentage
     /// @param tokenId Token ID
     /// @return remainingLifePct Percentage of useful life remaining (0-100)
     function getRemainingLifePercentage(uint256 tokenId) external view returns (uint256 remainingLifePct);
+}
+
+/**
+ * @dev Minimal Core interface requerida por OperationalMetricsAggregator.
+ *      Definida aqU00ed para que BashoodRWAReference la implemente explícitamente
+ *      y Slither reconozca la conformidad de tipo.
+ */
+interface ICoreForAggregator {
+    function ownerOf(uint256 tokenId) external view returns (address);
+    function getOperationalMetrics(uint256 tokenId)
+        external
+        view
+        returns (IBashoodRWA.OperationalMetrics memory);
 }

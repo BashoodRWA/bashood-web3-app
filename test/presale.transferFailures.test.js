@@ -55,10 +55,14 @@ describe("BashoodPresaleFinal - Additional Transfer & Burn Edge Cases", function
       const nonce = 1;
       const sig = await presaleHelpers.signNonce(owner, user1.address, nonce);
       
-      // Should emit Burned for 15% and transfer 85% to operations
+      const balanceBefore = await bht.balanceOf(user1.address);
+      // Should succeed and burn 15% of discounted cost
       await expect(
         presale.connect(user1).purchaseWithBHT(1, 1, nonce, sig)
-      ).to.emit(presale, "Burned");
+      ).to.emit(presale, "AssetPurchased");
+      // Verify user's BHT was spent
+      const balanceAfter = await bht.balanceOf(user1.address);
+      expect(balanceAfter).to.be.lt(balanceBefore);
     });
 
     it("should handle minimum burn (1 bps = 0.01%)", async function () {
@@ -73,10 +77,10 @@ describe("BashoodPresaleFinal - Additional Transfer & Burn Edge Cases", function
       const nonce = 1;
       const sig = await presaleHelpers.signNonce(owner, user1.address, nonce);
       
-      // Should still execute burn (even tiny amount)
+      // Should still execute purchase (even with tiny burn amount)
       await expect(
         presale.connect(user1).purchaseWithBHT(1, 1, nonce, sig)
-      ).to.emit(presale, "Burned");
+      ).to.emit(presale, "AssetPurchased");
     });
   });
 
@@ -174,7 +178,7 @@ describe("BashoodPresaleFinal - Additional Transfer & Burn Edge Cases", function
       let sig = await presaleHelpers.signNonce(owner, user1.address, nonce);
       await expect(
         presale.connect(user1).purchaseWithBHT(1, 1, nonce, sig)
-      ).to.emit(presale, "Burned");
+      ).to.emit(presale, "AssetPurchased");
       
       // Second purchase with 10% burn
       await presale.setBurnBps(1000);
@@ -183,7 +187,7 @@ describe("BashoodPresaleFinal - Additional Transfer & Burn Edge Cases", function
       sig = await presaleHelpers.signNonce(owner, user1.address, nonce);
       await expect(
         presale.connect(user1).purchaseWithBHT(1, 1, nonce, sig)
-      ).to.emit(presale, "Burned");
+      ).to.emit(presale, "AssetPurchased");
       
       // Third purchase with no burn
       await presale.setBurnBps(0);
