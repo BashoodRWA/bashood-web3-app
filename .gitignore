@@ -28,3 +28,12 @@ temp-pr-comment.txt
 # Slither artifacts and patches
 slither-run-*.json
 patches/
+
+# Artefactos generados (regenerables con slither/hardhat) - no deben vivir en git
+slither-*.json
+slither-*.txt
+reports/slither-*.json
+test_output*.txt
+test_errors*.txt
+coverage-output*.txt
+backup/
